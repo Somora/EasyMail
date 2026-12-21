@@ -465,28 +465,26 @@ function module:CountProcessableMail(filterType)
 end
 
 function module:HideBlizzardButton()
-    if not InboxFrame or not InboxFrame.GetChildren then
-        return
-    end
-
-    local children = { InboxFrame:GetChildren() }
-    for _, button in ipairs(children) do
-        if button
-            and button ~= self.button
-            and button ~= self.ahSoldButton
-            and button:IsObjectType("Button")
-            and button.GetText
-        then
-            local text = button:GetText()
-            if addon.compat.IsPublicValue(text) and (text == OPEN_ALL_MAIL or text == "Open All") then
-                button:Hide()
-                button:EnableMouse(false)
-                button:SetAlpha(0)
-            end
-        end
-    end
+    -- Never identify controls by a possibly nil/localized label.
+    local button = InboxFrame and InboxFrame.OpenAllMail or OpenAllMail
+    if button then button:Hide() end
 end
 
+function module:RefreshInboxPage(reset)
+    if not InboxFrame then return end
+    local count = getInboxCount()
+    local pages = math.max(1, math.ceil(count / (INBOXITEMS_TO_DISPLAY or 7)))
+    local current = InboxFrame.pageNum or 1
+    local page = reset and 1 or math.max(1, math.min(current, pages))
+    if current == page then return end
+    InboxFrame.pageNum = page
+    -- Update native rows too, not only EasyMail's checkboxes and DEL buttons.
+    if InboxFrame.Update then
+        InboxFrame:Update()
+    elseif InboxFrame_Update then
+        InboxFrame_Update()
+    end
+end
 function module:UpdateButtonState()
     if self.button then
         local buttonText = self.defaultButtonText
@@ -1377,6 +1375,7 @@ function module:EnsureUi()
     end
 
     InboxFrame:HookScript("OnShow", function()
+        module:RefreshInboxPage(true)
         module:LayoutButtons()
         module:HideBlizzardButton()
         CheckInbox()
@@ -1432,6 +1431,7 @@ function module:OnInitialize()
     processor:RegisterEvent("UI_ERROR_MESSAGE")
     processor:SetScript("OnEvent", function(_, event, arg1, arg2)
         if event == "MAIL_INBOX_UPDATE" then
+            module:RefreshInboxPage(false)
             module:UpdateButtonState()
             module:UpdateVisibleExpiryIndicators()
             module:UpdateVisibleSelections()
@@ -1439,6 +1439,7 @@ function module:OnInitialize()
                 module:StopProcessing()
             end
         elseif event == "MAIL_SHOW" then
+            module:RefreshInboxPage(true)
             module:EnsureUi()
             module:HideBlizzardButton()
             CheckInbox()

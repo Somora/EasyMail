@@ -1,6 +1,10 @@
 # EasyMail Changelog
 All notable changes to this project will be documented in this file.
 
+## Version 1.0.19 (21/12/2026)
+- Reset the inbox to page one when reopened and correct out-of-range pages after mail is removed, refreshing native mail rows as well as EasyMail controls.
+- Hide only Blizzard's named Open All button instead of matching arbitrary controls by their labels.
+
 ## Version 1.0.18 (21/11/2026)
 - Added Take All for opened mail, leaving COD and GM attachments manual.
 - Match standard mail-button styling when ElvUI's mail skin is active; leave a 3px gap between Take All and Reply.

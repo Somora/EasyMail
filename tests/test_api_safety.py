@@ -143,6 +143,43 @@ class ApiSafetyTests(unittest.TestCase):
         ''')
         self.lua.execute((ROOT / 'Modules/OpenAll.lua').read_text())
 
+    def test_inbox_page_recovers_after_looting_and_reopening(self):
+        self.load_open_all()
+        self.run_lua('''
+            count, refreshes = 3, 0
+            GetInboxNumItems = function() return count end
+            InboxFrame = {pageNum=4, Update=function() refreshes=refreshes+1 end}
+            local module = EasyMail.modules.OpenAll
+            module:RefreshInboxPage(false)
+            assert(InboxFrame.pageNum == 1 and refreshes == 1)
+            count, InboxFrame.pageNum = 15, 2
+            module:RefreshInboxPage(false)
+            assert(InboxFrame.pageNum == 2 and refreshes == 1)
+            module:RefreshInboxPage(true)
+            assert(InboxFrame.pageNum == 1 and refreshes == 2)
+            count, InboxFrame.pageNum = 0, 3
+            module:RefreshInboxPage(false)
+            assert(InboxFrame.pageNum == 1 and refreshes == 3)
+            InboxFrame.Update = nil
+            InboxFrame_Update = function() refreshes=refreshes+1 end
+            InboxFrame.pageNum = 2
+            module:RefreshInboxPage(false)
+            assert(refreshes == 4)
+        ''')
+
+    def test_hiding_native_open_all_does_not_touch_other_buttons(self):
+        self.load_open_all()
+        self.run_lua('''
+            local hidden = 0
+            OPEN_ALL_MAIL = nil
+            InboxFrame = {
+                OpenAllMail={Hide=function() hidden=hidden+1 end},
+                GetChildren=function() error("Unrelated buttons inspected") end,
+            }
+            EasyMail.modules.OpenAll:HideBlizzardButton()
+            assert(hidden == 1)
+        ''')
+
     def test_forever_row_click_uses_absolute_index_without_repeating_native_loot(self):
         self.load_open_all()
         self.run_lua('''
