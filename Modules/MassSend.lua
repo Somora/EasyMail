@@ -25,6 +25,24 @@ end
 
 local getContainerItemInfoCompat = addon.compat.GetContainerItemInfo
 
+-- Bag data can be missing or locked while the client is updating a slot. Only
+-- act on readable, unlocked data; unavailable data is not proof of a change.
+local function getQueueSlot(bag, slot)
+    local link = getContainerItemLinkCompat(bag, slot)
+    local info = getContainerItemInfoCompat(bag, slot)
+    local isPublic = addon.compat.IsPublicValue
+    if not isPublic(link) or not isPublic(info) or type(link) ~= "string" or link == "" or type(info) ~= "table" then
+        return nil
+    end
+    if not isPublic(info.isLocked) or info.isLocked then
+        return nil
+    end
+    if not isPublic(info.stackCount) or type(info.stackCount) ~= "number" or info.stackCount <= 0 then
+        return nil
+    end
+    return link, info.stackCount
+end
+
 local function getUsedAttachmentSlots()
     local used = 0
     local maxSlots = ATTACHMENTS_MAX_SEND or 12
@@ -381,9 +399,8 @@ function module:QueueItem(bag, slot)
         return false
     end
 
-    local itemLink = getContainerItemLinkCompat(bag, slot)
-    local itemInfo = getContainerItemInfoCompat(bag, slot)
-    if not itemLink or not itemInfo or itemInfo.isLocked then
+    local itemLink, stackCount = getQueueSlot(bag, slot)
+    if not itemLink then
         return false
     end
 
@@ -392,6 +409,7 @@ function module:QueueItem(bag, slot)
         slot = slot,
         key = getQueueKey(bag, slot),
         itemLink = itemLink,
+        stackCount = stackCount,
     })
     self:RefreshQueueViewer()
     return true
@@ -401,15 +419,20 @@ function module:AttachQueuedItems()
     local usedSlots, maxSlots = getUsedAttachmentSlots()
     local freeSlots = math.max(0, maxSlots - usedSlots)
     local attached = 0
+    local changed = 0
     local index = 1
 
     while freeSlots > 0 and index <= #self.queue do
         local entry = self.queue[index]
-        local currentLink = getContainerItemLinkCompat(entry.bag, entry.slot)
-        local itemInfo = getContainerItemInfoCompat(entry.bag, entry.slot)
+        local currentLink, currentCount = getQueueSlot(entry.bag, entry.slot)
 
-        if not currentLink or not itemInfo or itemInfo.isLocked or currentLink ~= entry.itemLink then
+        if not currentLink then
+            -- Keep temporarily locked/unavailable slots for a later attempt.
+            index = index + 1
+        elseif currentLink ~= entry.itemLink or currentCount ~= entry.stackCount then
+            -- Never send the replacement or a differently sized stack by mistake.
             table.remove(self.queue, index)
+            changed = changed + 1
             self:RefreshQueueViewer()
         elseif attachContainerItem(entry.bag, entry.slot) then
             table.remove(self.queue, index)
@@ -421,6 +444,9 @@ function module:AttachQueuedItems()
         end
     end
 
+    if changed > 0 then
+        addon:Print("Mass Send removed " .. changed .. " queued stack(s) because the item or stack size in the original slot changed. Re-queue the intended items.")
+    end
     return attached
 end
 
@@ -442,6 +468,14 @@ function module:Finish(message)
     elseif queuedLeft > 0 then
         addon:Print("Mass Send stopped with " .. queuedLeft .. " queued item" .. (queuedLeft == 1 and "" or "s") .. " left.")
     end
+end
+
+function module:FinishNoAttachableItems(message)
+    local remaining = self:GetQueueCount()
+    if remaining > 0 then
+        message = message .. " " .. remaining .. " queued stack(s) retained. Check locked or unavailable items and free attachment slots. Remove entries you no longer want to send, then click Start Mass Send again."
+    end
+    self:Finish(message)
 end
 
 function module:CaptureState()
@@ -528,7 +562,7 @@ function module:StartFromQueue()
     self.state = state
     local attached = self:AttachQueuedItems()
     if attached <= 0 then
-        self:Finish("Mass Send could not prepare the first mail.")
+        self:FinishNoAttachableItems("Mass Send could not prepare the first mail.")
         return
     end
 
@@ -562,7 +596,7 @@ function module:ContinueAfterSuccess()
 
     local attached = self:AttachQueuedItems()
     if attached <= 0 then
-        self:Finish("Mass Send stopped because no queued items could be attached.")
+        self:FinishNoAttachableItems("Mass Send paused because no queued items could be attached.")
         return
     end
 

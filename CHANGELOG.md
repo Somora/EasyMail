@@ -1,6 +1,14 @@
 # EasyMail Changelog
 All notable changes to this project will be documented in this file.
 
+## Version 1.0.20
+
+- Target Retail 12.1.7 (interface 120107); validated with mock regression tests, not in-game.
+- Retain temporarily locked or unreadable queued stacks for retry; warn and remove changed items or stack quantities.
+- Pause Mass Send safely when the queue cannot be attached, and add queue lifecycle regression tests.
+- Include the existing repository license and exclude development tests from the runtime package.
+- Retain the project's GPLv3 license.
+
 ## Version 1.0.19 (21/12/2026)
 - Reset the inbox to page one when reopened and correct out-of-range pages after mail is removed, refreshing native mail rows as well as EasyMail controls.
 - Hide only Blizzard's named Open All button instead of matching arbitrary controls by their labels.

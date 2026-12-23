@@ -57,15 +57,15 @@ EasyMail is a lightweight World of Warcraft mail addon built from scratch. It ta
 - Reduced routine chat spam so only important summaries and warnings stay visible during normal use.
 
 ## Version
-- Current release: `1.0.19`
-- Game version targets: Retail, Classic client families, and Forever beta (TBC Anniversary tested; other added clients pending in-game validation).
-- Interface versions: `11509`, `20506`, `30405`, `38000`, `40402`, `50504`, `120105`, `16001`.
+- Addon version: `1.0.20`
+- Game version targets: Retail, Classic client families, and Forever live (TBC Anniversary tested; other added clients pending in-game validation).
+- Interface versions: `11509`, `20506`, `30405`, `38000`, `40402`, `50504`, `120107`, `16001`.
 
-## Other WoW clients and Forever beta
+## Other WoW clients and Forever live
 
 Install the same `EasyMail` folder in each client's `Interface/AddOns` directory. One `EasyMail.toc` lists the interface versions and loads the same Lua files for every client. No build script or separate package is required. The shared code detects modern and legacy container, item, guild, and backdrop APIs.
 
-The interface numbers are based on the [Myslot manifest](https://github.com/tg123/myslot/blob/master/Myslot.toc), with Era and Anniversary updated for the installed 1.15.9 and 2.5.6 clients. Forever beta `16001` is also documented by [ForeverGuide](https://github.com/prezus/ForeverGuide). These identify client versions, not completed EasyMail in-game tests. Other clients still need verification.
+Current Retail, Era, Anniversary, Mists and Forever interface values were checked against the matching client UI source build versions. Other declared Classic-family interface values are unchanged. These identify client versions, not completed EasyMail in-game tests. Other clients still need verification.
 
 If a client update marks the addon out of date, check its interface number with:
 
