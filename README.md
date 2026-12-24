@@ -72,7 +72,7 @@ Existing filters, favorites, notes, Baganator integration and item/coin subjects
 - Reduced routine chat spam so only important summaries and warnings stay visible during normal use.
 
 ## Version
-- Addon version: `1.1.0`
+- Addon version: `1.1.1`
 - Game version targets: Retail, Classic client families, and Forever live (TBC Anniversary tested; other added clients pending in-game validation).
 - Interface versions: `11509`, `20506`, `30405`, `38000`, `40402`, `50504`, `120107`, `16001`.
 

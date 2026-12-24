@@ -1,6 +1,13 @@
 # EasyMail Changelog
 All notable changes to this project will be documented in this file.
 
+## Version 1.1.1
+
+- Fix Forever and ElvUI mailbox action buttons overlapping native Previous/Next page controls.
+- Place the EasyMail action row and status in a dedicated footer below the Inbox/Send Mail tabs, falling back beside or above the window if there is not enough screen space below.
+- Keep the footer visible only while the Inbox is visible; no changes to native pagination or other default client layouts.
+- Add layout regression tests for default Forever, ElvUI, tab clearance, low-positioned windows and normal Classic.
+
 ## Version 1.1.0
 
 - Central four-tab settings and contacts hub; searchable recipients and click-to-fill suggestions from existing sources.
