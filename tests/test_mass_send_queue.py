@@ -154,6 +154,48 @@ class MassSendQueueTests(unittest.TestCase):
             assert(hasMessage("game never confirmed"))
         ''')
 
+    def test_queue_confirmation_refuses_changed_recipient(self):
+        self.run_lua('''
+            addItem(1, "item:42", 3)
+            assert(queue:QueueItem(0, 1))
+            peer="Recipient"
+            SendMailNameEditBox.GetText=function() return peer end
+            StaticPopupDialogs={}
+            StaticPopup_Show=function(name,_,_,data) dialog=StaticPopupDialogs[name]; popup={data=data} end
+            queue:ConfirmStart()
+            peer="Someoneelse"
+            dialog.OnAccept(popup)
+            assert(#sent==0 and queue:GetQueueCount()==1 and not queue:IsActive())
+            peer="Recipient"
+            queue:ConfirmStart()
+            dialog.OnAccept(popup)
+            assert(#sent==1 and queue:IsActive())
+        ''')
+
+    def test_changed_draft_pauses_queue_between_mails(self):
+        self.run_lua('''
+            ATTACHMENTS_MAX_SEND=1
+            addItem(1, "item:1", 1); addItem(2, "item:2", 1)
+            assert(queue:QueueItem(0,1) and queue:QueueItem(0,2))
+            queue:StartFromQueue()
+            assert(#sent==1 and queue:GetQueueCount()==1)
+            SendMailNameEditBox.GetText=function() return "Other" end
+            queue:ContinueAfterSuccess()
+            assert(#sent==1 and queue:GetQueueCount()==1 and not queue:IsActive())
+        ''')
+
+    def test_full_draft_sends_before_queued_items(self):
+        self.run_lua('''
+            ATTACHMENTS_MAX_SEND=1
+            attachments[1]={link="item:1",stackCount=1}
+            addItem(2,"item:2",1)
+            assert(queue:QueueItem(0,2))
+            queue:StartFromQueue()
+            assert(#sent==1 and sent[1][1].link=="item:1" and queue:GetQueueCount()==1)
+            queue:ContinueAfterSuccess()
+            assert(#sent==2 and sent[2][1].link=="item:2")
+        ''')
+
 
 if __name__ == '__main__':
     unittest.main()

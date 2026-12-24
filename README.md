@@ -2,6 +2,21 @@
 
 EasyMail is a lightweight World of Warcraft mail addon built from scratch. It takes inspiration from Postal-style quality-of-life features, but keeps the codebase smaller, clearer, and easier to maintain.
 
+## What's new in 1.1
+
+Click **EM** in the Inbox to open settings, or in Send Mail to open the searchable contacts hub. The hub's tabs cover Contacts, Quick Attach, Inbox, and Sending. Right-click the Send Mail EM button for the original menu, including pinned recipient management, recipient notes and presets. Use `/em settings` to open the hub even outside the mailbox.
+
+- Select all loaded messages, Shift-click checkboxes to select a range, or Ctrl-click a checkbox to select mail from the same sender.
+- Open All becomes Stop while working, with a live count and confirmed collected gold. Additional server mail is requested when the loaded set is exhausted; a server timeout or filtered full mailbox stops the run instead of retrying forever.
+- Selected return and data-bearing delete actions confirm the selection, and mailbox changes invalidate stale selections. Batch operations wait for the mailbox to confirm each action. Selected actions skip COD and GM mail.
+- Type at least two characters in the recipient box to see matching contacts. Click a suggestion to fill the recipient; no text is automatically replaced.
+- Use Quick Attach categories for cloth, herbs, ore/metal, leather and enchanting materials, and choose which bags to include.
+- The Mass Send queue displays its recipient, confirms explicit Send Queue actions, and provides a stop button. It pauses if another draft is entered while sending.
+- Open a received mail and click Text to copy its sender/subject/body or prepare a **text-only** forward draft. Attachments and gold are never forwarded automatically.
+- Auction expired and outbid filters use client-localized subject templates when available. Mail that cannot be classified falls back to the existing categories.
+
+Existing filters, favorites, notes, Baganator integration and item/coin subjects remain supported. Lua mock validation is not a substitute for in-game layout and API testing.
+
 ## Features
 
 ### Inbox
@@ -21,7 +36,7 @@ EasyMail is a lightweight World of Warcraft mail addon built from scratch. It ta
 - Skip GM mail.
 - Stop when bags are full.
 - Leave a chosen number of free bag slots.
-- Filter by mail type: Non-AH, AH Sold, AH Cancelled, AH Won, and Other AH Mail.
+- Filter by mail type: Non-AH, AH Sold, AH Cancelled, AH Expired, AH Outbid, AH Won, and Other AH Mail.
 - Shift-click `Open All` to temporarily override filters.
 
 ### Send Mail Tools
@@ -57,7 +72,7 @@ EasyMail is a lightweight World of Warcraft mail addon built from scratch. It ta
 - Reduced routine chat spam so only important summaries and warnings stay visible during normal use.
 
 ## Version
-- Addon version: `1.0.20`
+- Addon version: `1.1.0`
 - Game version targets: Retail, Classic client families, and Forever live (TBC Anniversary tested; other added clients pending in-game validation).
 - Interface versions: `11509`, `20506`, `30405`, `38000`, `40402`, `50504`, `120107`, `16001`.
 
@@ -92,7 +107,8 @@ World of Warcraft\_retail_\Interface\AddOns\EasyMail
 
 ## Slash Commands
 - `/easymail`
-- `/em`
+- `/em` or `/em settings`
+- `/em help`
 - `/em recents`
 - `/em export`
 - `/em reset settings`

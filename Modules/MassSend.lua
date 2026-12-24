@@ -193,7 +193,7 @@ function module:EnsureQueueViewer()
     end
 
     local frame = CreateFrame("Frame", "EasyMailMassSendQueueViewer", UIParent, addon.compat.backdropTemplate)
-    frame:SetSize(420, 300)
+    frame:SetSize(440, 325)
     frame:SetFrameStrata("DIALOG")
     frame:SetClampedToScreen(true)
     frame:SetMovable(true)
@@ -228,8 +228,8 @@ function module:EnsureQueueViewer()
     closeButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -4, -4)
 
     local scrollFrame = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
-    scrollFrame:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -42)
-    scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -34, 50)
+    scrollFrame:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -64)
+    scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -34, 67)
 
     local content = CreateFrame("Frame", nil, scrollFrame)
     content:SetSize(332, 1)
@@ -240,8 +240,19 @@ function module:EnsureQueueViewer()
         module:ClearQueue()
     end)
 
+    frame.recipient = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    frame.recipient:SetPoint("TOPLEFT", frame, "TOPLEFT", 18, -38)
+    frame.recipient:SetWidth(400)
+    frame.recipient:SetJustifyH("LEFT")
+    local startButton = addon:CreateButton(frame, "Send Queue", 98, 22, "BOTTOMRIGHT", clearButton, "BOTTOMLEFT", -6, 0)
+    startButton:SetScript("OnClick", function()
+        if module:IsActive() then module:Finish("Mass Send stopped; the current mail may still finish.")
+        else module:ConfirmStart() end
+    end)
+    frame.startButton = startButton
+
     frame.summary = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    frame.summary:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 18, 22)
+    frame.summary:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 18, 48)
     frame.summary:SetJustifyH("LEFT")
     frame.summary:SetText("")
 
@@ -249,9 +260,28 @@ function module:EnsureQueueViewer()
     frame.content = content
     frame.clearButton = clearButton
     frame.rows = {}
-
+    local elapsed = 0
+    frame:SetScript("OnUpdate", function(_, dt)
+        elapsed = elapsed + dt
+        if elapsed < 0.25 then return end
+        elapsed = 0
+        module:UpdateViewerStatus()
+    end)
     self.viewer = frame
     self:ApplyViewerPosition()
+end
+
+function module:UpdateViewerStatus()
+    if not self.viewer then return end
+    local recipient = self.state and self.state.recipient or getCurrentRecipient()
+    self.viewer.recipient:SetText("To: " .. (recipient or "(enter recipient first)"))
+    local active = self:IsActive()
+    self.viewer.startButton:SetText(active and "Stop" or "Send Queue")
+    self.viewer.startButton:SetEnabled(active or (recipient ~= nil and self:GetQueueCount() > 0))
+    self.viewer.clearButton:SetEnabled(not active and self:GetQueueCount() > 0)
+    if active then
+        self.viewer.summary:SetText("Sending to confirmed recipient | "..self:GetQueueCount().." queued")
+    end
 end
 
 function module:RefreshQueueViewer()
@@ -338,6 +368,7 @@ function module:RefreshQueueViewer()
             row.text:SetText(index .. ". " .. itemText)
             row.removeButton:Show()
             row.removeButton:SetScript("OnClick", function()
+                if module:IsActive() then return end
                 table.remove(module.queue, index)
                 module:RefreshQueueViewer()
             end)
@@ -350,7 +381,7 @@ function module:RefreshQueueViewer()
         self.viewer.rows[index]:Hide()
     end
 
-    self.viewer.clearButton:SetEnabled(queueCount > 0)
+    self:UpdateViewerStatus()
     self.viewer.scrollFrame:SetVerticalScroll(0)
 end
 
@@ -395,7 +426,7 @@ function module:IsItemQueued(bag, slot)
 end
 
 function module:QueueItem(bag, slot)
-    if bag == nil or slot == nil or self:IsItemQueued(bag, slot) then
+    if self:IsActive() or bag == nil or slot == nil or self:IsItemQueued(bag, slot) then
         return false
     end
 
@@ -457,6 +488,7 @@ function module:Finish(message)
 
     self.sendAttemptToken = self.sendAttemptToken + 1
     self.state = nil
+    self:RefreshQueueViewer()
 
     if message then
         addon:Print(message)
@@ -521,6 +553,7 @@ function module:PerformSend(recipient, subject, body)
     end
 
     self:BeginAwaitingSendResult()
+    self:UpdateViewerStatus()
     SendMail(recipient, subject or "", body or "")
 end
 
@@ -540,12 +573,59 @@ function module:ArmFromCurrentMail()
         self.state = state
         self.state.itemsSent = attachedCount
         self.state.sends = 1
+        self:BeginAwaitingSendResult()
+        self:UpdateViewerStatus()
     end
 end
 
+-- Only UI actions open a confirmation. StartFromQueue remains the internal
+-- execution entry point, called once the exact current draft is confirmed.
+function module:QueueSignature()
+    local parts = {}
+    for _, entry in ipairs(self.queue) do
+        table.insert(parts, entry.key .. ":" .. #entry.itemLink .. ":" .. entry.itemLink .. ":" .. entry.stackCount)
+    end
+    for slot = 1, ATTACHMENTS_MAX_SEND or 12 do
+        local name, itemID, _, count = GetSendMailItem(slot)
+        if name then
+            local link = GetSendMailItemLink and GetSendMailItemLink(slot) or itemID or name
+            table.insert(parts, "attached:"..slot..":"..tostring(link)..":"..tostring(count))
+        end
+    end
+    return table.concat(parts, "|")
+end
+
+function module:ConfirmStart()
+    if self:IsActive() or self:GetQueueCount() == 0 then return end
+    if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then
+        addon:Print("Wait for the current mail command to finish."); return
+    end
+    local state = self:CaptureState()
+    if not state then addon:Print("Enter a recipient first."); return end
+    local signature = self:QueueSignature()
+    StaticPopupDialogs["EASYMAIL_CONFIRM_SEND_QUEUE"] = {
+        text="Send %d queued stack(s), plus any already attached items, to %s?",
+        button1=YES, button2=CANCEL, timeout=0, whileDead=true, hideOnEscape=true,
+        OnAccept=function(popup)
+            local data, current = popup.data, module:CaptureState()
+            if not data or not current or module:IsActive() or not SendMailFrame or not SendMailFrame:IsShown()
+                or current.recipient ~= data.state.recipient or current.subject ~= data.state.subject
+                or current.body ~= data.state.body or module:QueueSignature() ~= data.signature then
+                addon:Print("Mail draft or queue changed; review and confirm again.")
+                return
+            end
+            module:StartFromQueue()
+        end,
+    }
+    StaticPopup_Show("EASYMAIL_CONFIRM_SEND_QUEUE", self:GetQueueCount(), state.recipient, {state=state, signature=signature})
+end
+
 function module:StartFromQueue()
-    if self:GetQueueCount() == 0 then
+    if self:IsActive() or self:GetQueueCount() == 0 or not SendMailFrame or not SendMailFrame:IsShown() then
         return
+    end
+    if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then
+        addon:Print("Wait for the current mail command to finish."); return
     end
 
     if getOutgoingMoneyAmount() > 0 then
@@ -560,20 +640,21 @@ function module:StartFromQueue()
     end
 
     self.state = state
+    local previousAttachments = select(1, getUsedAttachmentSlots())
     local attached = self:AttachQueuedItems()
-    if attached <= 0 then
+    if attached <= 0 and previousAttachments <= 0 then
         self:FinishNoAttachableItems("Mass Send could not prepare the first mail.")
         return
     end
 
-    self.state.itemsSent = attached
+    self.state.itemsSent = attached + previousAttachments
     self.state.sends = 1
     addon:Print("Mass Send armed for " .. state.recipient .. " with " .. self:GetQueueCount() .. " queued item" .. (self:GetQueueCount() == 1 and "" or "s") .. " remaining.")
     self:PerformSend(state.recipient, state.subject, state.body)
 end
 
 function module:ContinueAfterSuccess()
-    if not self.state then
+    if not self.state or not self.state.awaitingResult then
         return
     end
 
@@ -592,6 +673,15 @@ function module:ContinueAfterSuccess()
         return
     end
 
+    local recipient = getCurrentRecipient()
+    local subject, body = getCurrentSubject(), getCurrentBody()
+    if (recipient and recipient ~= "" and recipient ~= self.state.recipient)
+        or (subject ~= "" and subject ~= self.state.subject)
+        or (body ~= "" and body ~= self.state.body)
+        or getOutgoingMoneyAmount() > 0 or select(1, getUsedAttachmentSlots()) > 0 then
+        self:Finish("Mass Send paused because the outgoing draft changed. Review the recipient and queue before continuing.")
+        return
+    end
     setComposeFields(self.state.recipient, self.state.subject, self.state.body)
 
     local attached = self:AttachQueuedItems()

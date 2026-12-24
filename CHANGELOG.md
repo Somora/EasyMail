@@ -1,6 +1,18 @@
 # EasyMail Changelog
 All notable changes to this project will be documented in this file.
 
+## Version 1.1.0
+
+- Central four-tab settings and contacts hub; searchable recipients and click-to-fill suggestions from existing sources.
+- Range, same-sender and select-all inbox selection; selection counts, session gold, stop control and bounded server refresh for more mail.
+- Verify mailbox changes before counting batch actions; invalidate stale selections and confirm selected returns and sensitive delete actions. Selected actions skip COD and GM messages.
+- Optional localized expired/outbid filters, preserving the previous Other AH preference when migrating.
+- Finer Quick Attach categories, configurable bags, single-pass category counts and safer attachment handling.
+- Mass Send recipient display, explicit queue confirmation, Stop, and pause when the outgoing draft changes.
+- Copy received mail text and forward it as a new text-only draft.
+- Existing saved recipient data, GPLv3 license, client interface declarations and Baganator hooks retained.
+- Lua 5.1 regression tests cover mailbox changes, selection, refresh, contacts, settings and queue safeguards. In-game rendering and real server behavior still require validation.
+
 ## Version 1.0.20
 
 - Target Retail 12.1.7 (interface 120107); validated with mock regression tests, not in-game.

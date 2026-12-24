@@ -3,7 +3,7 @@ EasyMail = EasyMail or {}
 local addon = EasyMail
 
 addon.name = "EasyMail"
-addon.version = "1.0.20"
+addon.version = "1.1.0"
 addon.modules = {}
 addon.defaults = {
     debug = false,
@@ -12,6 +12,8 @@ addon.defaults = {
     characters = {},
     lastMailedRecipient = nil,
     sendTools = {
+        autocomplete = true,
+        quickAttachBags = {},
         showTarget = true,
         showLastMailed = true,
         showAlts = true,
@@ -43,6 +45,8 @@ addon.defaults = {
             nonAH = true,
             ahSold = true,
             ahCancelled = true,
+            ahExpired = true,
+            ahOutbid = true,
             ahWon = true,
             ahOther = true,
         },
@@ -595,6 +599,13 @@ function addon:CreateContextMenu(name)
     menu:SetBackdropColor(0.05, 0.05, 0.05, 0.98)
     menu:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
     menu.buttons = {}
+    local scroll = CreateFrame("ScrollFrame", nil, menu, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", menu, "TOPLEFT", 5, -5)
+    scroll:SetPoint("BOTTOMRIGHT", menu, "BOTTOMRIGHT", -27, 5)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(205, 1)
+    scroll:SetScrollChild(content)
+    menu.scroll, menu.content = scroll, content
     menu:Hide()
 
     menu:SetScript("OnHide", function(selfMenu)
@@ -607,9 +618,10 @@ function addon:CreateContextMenu(name)
 end
 
 function addon:PopulateContextMenu(menu, anchor, items)
+    local wasVisible = menu:IsShown()
+    local scrollPosition = wasVisible and menu.scroll:GetVerticalScroll() or 0
     self:HideContextMenu()
-
-    local width = 240
+    local width = 280
     local visibleIndex = 0
 
     for _, button in ipairs(menu.buttons) do
@@ -620,7 +632,7 @@ function addon:PopulateContextMenu(menu, anchor, items)
         visibleIndex = visibleIndex + 1
         local button = menu.buttons[visibleIndex]
         if not button then
-            button = CreateFrame("Button", nil, menu)
+            button = CreateFrame("Button", nil, menu.content)
             button:SetHeight(20)
             button:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
             button.text = button:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
@@ -631,8 +643,8 @@ function addon:PopulateContextMenu(menu, anchor, items)
         end
 
         button:ClearAllPoints()
-        button:SetPoint("TOPLEFT", menu, "TOPLEFT", 6, -6 - ((visibleIndex - 1) * 20))
-        button:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -6, -6 - ((visibleIndex - 1) * 20))
+        button:SetPoint("TOPLEFT", menu.content, "TOPLEFT", 2, -((visibleIndex - 1) * 20))
+        button:SetPoint("TOPRIGHT", menu.content, "TOPRIGHT", -2, -((visibleIndex - 1) * 20))
         button.item = item
 
         local prefix = ""
@@ -668,7 +680,10 @@ function addon:PopulateContextMenu(menu, anchor, items)
     end
 
     local height = (visibleIndex * 20) + 12
-    menu:SetSize(width, math.max(height, 24))
+    local maxHeight = math.min(480, math.max(120, (UIParent:GetHeight() or 720)-60))
+    menu.content:SetSize(width-32, math.max(visibleIndex*20, 1))
+    menu:SetSize(width, math.min(maxHeight, math.max(height, 24)))
+    menu.scroll:SetVerticalScroll(math.min(scrollPosition, math.max(0, height-maxHeight)))
     menu:ClearAllPoints()
     menu:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -4)
     menu.anchor = anchor
@@ -777,6 +792,11 @@ end
 
 function addon:Initialize()
     EasyMailDB = EasyMailDB or {}
+    local types = EasyMailDB.openAll and EasyMailDB.openAll.mailTypes
+    if types then
+        if types.ahExpired == nil then types.ahExpired = types.ahOther ~= false end
+        if types.ahOutbid == nil then types.ahOutbid = types.ahOther ~= false end
+    end
     copyDefaults(EasyMailDB, self.defaults)
     self:RegisterCurrentCharacter()
     self:GetOpenAllSettings()
@@ -795,8 +815,13 @@ end
 local function slashCommand(message)
     local command = strlower(strtrim(message or ""))
 
-    if command == "" or command == "help" then
-        addon:Print("Commands: /em recents, /em export, /em reset settings, /em reset recipients, /em reset all, /em debug")
+    if command == "" or command == "settings" then
+        if addon.modules.UserExperience then addon.modules.UserExperience:ShowSettings("Inbox") end
+        return
+    end
+
+    if command == "help" then
+        addon:Print("Commands: /em settings, /em recents, /em export, /em reset settings, /em reset recipients, /em reset all, /em debug")
         return
     end
 

@@ -484,8 +484,9 @@ function module:BuildMenu()
             isTitle = true,
         })
 
+        local counts = quickAttach and quickAttach:GetMatchCounts() or {}
         for _, definition in ipairs(quickAttach and quickAttach:GetDefinitions() or {}) do
-            local matchCount = quickAttach:GetMatchCount(definition)
+            local matchCount = counts[definition.key] or 0
             table.insert(menu, {
                 text = definition.text .. " (" .. matchCount .. ")",
                 disabled = matchCount == 0,
@@ -521,7 +522,7 @@ function module:BuildMenu()
         disabled = queuedCount == 0 or not currentRecipient,
         func = function()
             if massSend then
-                massSend:StartFromQueue()
+                massSend:ConfirmStart()
             end
         end,
     })
@@ -590,13 +591,15 @@ function module:EnsureUi()
 
     if not self.isUiReady then
         local button = addon:CreateButton(SendMailFrame, "EM", 26, 20, "LEFT", SendMailSubjectEditBox, "RIGHT", 4, 0)
-        button:SetScript("OnClick", function()
-            module:ShowMenu()
+        button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        button:SetScript("OnClick", function(_, mouseButton)
+            local ux = addon.modules.UserExperience
+            if mouseButton == "RightButton" or not ux then module:ShowMenu() else ux:ShowSettings("Contacts") end
         end)
         button:SetScript("OnEnter", function(selfButton)
             GameTooltip:SetOwner(selfButton, "ANCHOR_TOP")
             GameTooltip:AddLine("EasyMail")
-            GameTooltip:AddLine("Quick fill with alts, last mailed, friends, guild, or recent recipients.", 1, 1, 1, true)
+            GameTooltip:AddLine("Click: searchable contacts. Right-click: classic send menu.", 1, 1, 1, true)
             GameTooltip:AddLine("Alt-click a bag item to attach it instantly.", 1, 1, 1, true)
             GameTooltip:AddLine("If the current mail is full, extra Alt-clicked or right-clicked items go into the Mass Send queue.", 1, 1, 1, true)
             GameTooltip:AddLine("Gold mails can auto-fill the subject when blank.", 1, 1, 1, true)
@@ -677,8 +680,9 @@ function module:OnInitialize()
             module.subjectEditedByUser = nil
             local massSend = getMassSendModule()
             if massSend and massSend:IsActive() then
+                local token = massSend.sendAttemptToken
                 C_Timer.After(0.4, function()
-                    massSend:ContinueAfterSuccess()
+                    if massSend:IsActive() and massSend.sendAttemptToken == token then massSend:ContinueAfterSuccess() end
                 end)
             end
         elseif event == "MAIL_FAILED" then

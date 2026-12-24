@@ -80,23 +80,36 @@ local function countAttachments(index)
     return total
 end
 
-local function detectMailType(index, sender)
+-- Invoice type is authoritative for sales and purchases. Other mail uses
+-- localized subject templates only when the sender is a known auction house.
+local function templateMatches(subject, template)
+    if type(subject) ~= "string" or type(template) ~= "string" or template == "" then return false end
+    local token = "\001"
+    local pattern = template:gsub("%%[%d]+%$s", token):gsub("%%s", token)
+    pattern = pattern:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub(token, ".+")
+    return subject:match("^" .. pattern .. "$") ~= nil
+end
+
+local function detectMailType(index, sender, subject)
     local invoiceType = GetInboxInvoiceInfo and GetInboxInvoiceInfo(index)
-    if invoiceType == "seller" then
-        return "ahSold"
+    if invoiceType == "seller" then return "ahSold" end
+    if invoiceType == "buyer" then return "ahWon" end
+    if invoiceType == "cancel" then return "ahCancelled" end
+    if invoiceType == "seller_temp_invoice" then return "ahOther" end
+    if not sender or sender == "" then return "nonAH" end
+    local known = { "AUCTION_HOUSE_MAIL_MULTIPLE", "AUCTION_HOUSE_AUCTION_SOLD", "AUCTION_HOUSE_AUCTION_WON",
+        "AUCTION_HOUSE", "AUCTION_HOUSE_MAIL_SENDER", "AUCTION_HOUSE_MAIL_SENDER_NEUTRAL" }
+    local isAH = false
+    for _, key in ipairs(known) do
+        if _G[key] and sender == _G[key] then isAH = true; break end
     end
-    if invoiceType == "buyer" then
-        return "ahWon"
-    end
-    if invoiceType == "cancel" then
-        return "ahCancelled"
-    end
-
-    if sender == AUCTION_HOUSE_MAIL_MULTIPLE or sender == AUCTION_HOUSE_AUCTION_SOLD or sender == AUCTION_HOUSE_AUCTION_WON then
-        return "ahOther"
-    end
-
-    return "nonAH"
+    if not isAH then return "nonAH" end
+    if templateMatches(subject, AUCTION_EXPIRED_MAIL_SUBJECT) then return "ahExpired" end
+    if templateMatches(subject, AUCTION_OUTBID_MAIL_SUBJECT) then return "ahOutbid" end
+    if templateMatches(subject, AUCTION_CANCELLED_MAIL_SUBJECT) or templateMatches(subject, AUCTION_CANCELED_MAIL_SUBJECT) then return "ahCancelled" end
+    if templateMatches(subject, AUCTION_SOLD_MAIL_SUBJECT) then return "ahSold" end
+    if templateMatches(subject, AUCTION_WON_MAIL_SUBJECT) then return "ahWon" end
+    return "ahOther"
 end
 
 local function getMailInfo(index)
@@ -105,6 +118,10 @@ local function getMailInfo(index)
     end
 
     local _, _, sender, subject, money, codAmount, daysLeft, hasItem, _, _, _, _, isGM = GetInboxHeaderInfo(index)
+    local public = addon.compat.IsPublicValue
+    if not public(sender) or not public(subject) or not public(money) or not public(codAmount)
+        or not public(daysLeft) or not public(hasItem) or not public(isGM) then return nil end
+    if not sender or sender == "" then return nil end
     if type(hasItem) == "number" then hasItem = hasItem > 0 end
     return {
         sender = sender,
@@ -115,8 +132,74 @@ local function getMailInfo(index)
         hasItem = hasItem,
         attachmentCount = hasItem and countAttachments(index) or 0,
         isGM = isGM,
-        mailType = detectMailType(index, sender),
+        mailType = detectMailType(index, sender, subject),
     }
+end
+
+local function encode(value)
+    local text = tostring(value or "")
+    return #text .. ":" .. text
+end
+
+local function identity(info)
+    return encode(info.sender) .. encode(info.subject) .. encode(info.mailType) .. encode(info.isGM)
+end
+
+local function fingerprint(index, info)
+    local parts = { identity(info), encode(info.money), encode(info.codAmount), encode(info.attachmentCount) }
+    if info.hasItem then
+        for slot = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
+            local name, itemID, _, count = GetInboxItem(index, slot)
+            local link = GetInboxItemLink and GetInboxItemLink(index, slot)
+            if name then
+                table.insert(parts, encode(slot) .. encode(link or itemID or name) .. encode(count))
+            end
+        end
+    end
+    return table.concat(parts, "|")
+end
+
+function module:GetInboxSnapshot()
+    local snapshot = {}
+    for i = 1, getInboxCount() do
+        local info = getMailInfo(i)
+        snapshot[i] = info and fingerprint(i, info) or ""
+    end
+    return snapshot
+end
+
+local function snapshotsEqual(before, after)
+    if #before ~= #after then return false end
+    for i, key in ipairs(before) do
+        if key ~= after[i] then return false end
+    end
+    return true
+end
+
+-- Mail indices are transient. Only accept removal of precisely the requested row,
+-- or a content change in that row with every other row unchanged.
+local function expectedChange(before, after, index)
+    if #after == #before - 1 then
+        for i, key in ipairs(after) do
+            if key ~= before[i < index and i or i + 1] then return nil end
+        end
+        return "removed"
+    elseif #after == #before then
+        for i, key in ipairs(after) do
+            if i ~= index and key ~= before[i] then return nil end
+        end
+        if before[index] ~= after[index] then return "changed" end
+        return "unchanged"
+    end
+end
+
+local function getTotalInboxCount()
+    local visible, total = GetInboxNumItems()
+    return visible or 0, total or visible or 0
+end
+
+local function commandPending()
+    return C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending()
 end
 
 local function formatMoney(amount)
@@ -237,7 +320,7 @@ function module:GetSettings()
 end
 
 function module:ExecuteDeleteAction(mailIndex)
-    if not mailIndex or mailIndex < 1 or mailIndex > getInboxCount() then
+    if self.isProcessing or commandPending() or not mailIndex or mailIndex < 1 or mailIndex > getInboxCount() then
         return
     end
 
@@ -268,6 +351,7 @@ function module:BuildDeleteConfirmText(info, canDelete)
 end
 
 function module:ConfirmDeleteAction(mailIndex)
+    if self.isProcessing or commandPending() then return end
     local info = getMailInfo(mailIndex)
     if not info then
         return
@@ -283,7 +367,12 @@ function module:ConfirmDeleteAction(mailIndex)
         button1 = YES,
         button2 = CANCEL,
         OnAccept = function(selfPopup)
-            module:ExecuteDeleteAction(selfPopup.data)
+            local data = selfPopup.data
+            if data and snapshotsEqual(data.snapshot, module:GetInboxSnapshot()) then
+                module:ExecuteDeleteAction(data.index)
+            else
+                addon:Print("Inbox changed; delete/return cancelled.")
+            end
         end,
         timeout = 0,
         whileDead = true,
@@ -293,7 +382,7 @@ function module:ConfirmDeleteAction(mailIndex)
 
     local dialog = StaticPopupDialogs["EASYMAIL_CONFIRM_DEL_ACTION"]
     dialog.text = self:BuildDeleteConfirmText(info, canDelete)
-    StaticPopup_Show("EASYMAIL_CONFIRM_DEL_ACTION", nil, nil, mailIndex)
+    StaticPopup_Show("EASYMAIL_CONFIRM_DEL_ACTION", nil, nil, {index=mailIndex, snapshot=self:GetInboxSnapshot()})
 end
 
 function module:IsOverrideActive()
@@ -495,22 +584,22 @@ function module:UpdateButtonState()
                 buttonText = self:IsOverrideActive() and "Opening All..." or "Opening..."
             end
         end
-        self.button:SetText(buttonText)
+        self.button:SetText(self.isProcessing and "Stop" or buttonText)
 
         local hasMail = getInboxCount() > 0
         local hasActionsEnabled = self:GetSettings().takeMoney or self:GetSettings().takeItems
-        self.button:SetEnabled(hasMail and (hasActionsEnabled or self:IsOverrideActive()) and not self.isProcessing)
+        self.button:SetEnabled(self.isProcessing or (hasMail and (hasActionsEnabled or self:IsOverrideActive())))
     end
 
     if self.openSelectedButton then
         local selectedCount = self:GetSelectedMailCount()
-        self.openSelectedButton:SetText(self.isProcessing and self:IsSelectedOpenRun() and "Opening..." or "Open Sel")
+        self.openSelectedButton:SetText(self.isProcessing and self:IsSelectedOpenRun() and "Opening..." or ("Open (" .. selectedCount .. ")"))
         self.openSelectedButton:SetEnabled(selectedCount > 0 and not self.isProcessing)
     end
 
     if self.returnSelectedButton then
         local selectedCount = self:GetSelectedMailCount()
-        self.returnSelectedButton:SetText(self.isProcessing and self:IsSelectedReturnRun() and "Returning..." or "Return Sel")
+        self.returnSelectedButton:SetText(self.isProcessing and self:IsSelectedReturnRun() and "Returning..." or ("Return (" .. selectedCount .. ")"))
         self.returnSelectedButton:SetEnabled(selectedCount > 0 and not self.isProcessing)
     end
 
@@ -522,6 +611,27 @@ function module:UpdateButtonState()
 
     if self.menuButton then
         self.menuButton:SetEnabled(not self.isProcessing)
+    end
+    if self.selectAllButton then
+        local selected = self:GetSelectedMailCount()
+        self.selectAllButton:SetText(selected > 0 and selected == getInboxCount() and "Clear" or "Select All")
+        self.selectAllButton:SetEnabled(not self.isProcessing and getInboxCount() > 0)
+    end
+    self:UpdateStatus()
+end
+
+function module:UpdateStatus()
+    if not self.status then return end
+    local shown, total = getTotalInboxCount()
+    if self.isProcessing then
+        local stats = self.stats or {}
+        local text = self.refreshStarted and "Waiting for more mail..." or
+            (self:IsSelectedReturnRun() and ((stats.returned or 0).." returned") or ((stats.mails or 0) .. " processed | " .. formatMoney(stats.money or 0)))
+        self.status:SetText(text)
+    elseif self.sessionMoney and self.sessionMoney > 0 then
+        self.status:SetText(shown .. "/" .. total .. " mail | " .. formatMoney(self.sessionMoney) .. " collected")
+    else
+        self.status:SetText(shown .. "/" .. total .. " mail | " .. self:GetSelectedMailCount() .. " selected")
     end
 end
 
@@ -543,6 +653,7 @@ function module:BuildTooltip()
 end
 
 function module:HandleButtonClick(_, mouseButton)
+    if self.isProcessing then self:StopProcessing(self.pending and "stopped by user; current action may still finish" or "stopped by user"); return end
     if mouseButton == "RightButton" then
         if module.menuButton then
             module:ToggleMenu(module.menuButton)
@@ -562,10 +673,41 @@ function module:HandleOpenSelectedClick()
 end
 
 function module:HandleReturnSelectedClick()
-    module:StartProcessing({ selectedAction = "return" })
+    if self.isProcessing or self:GetSelectedMailCount() == 0 then return end
+    local selection = getSelectionModule()
+    local snapshot = self:GetInboxSnapshot()
+    if not selection or not selection:Validate(snapshot) then
+        self:ClearSelection()
+        addon:Print("Inbox changed; select your mail again.")
+        return
+    end
+    local chosen = {}
+    for index, value in pairs(selection.selection) do chosen[index] = value end
+    StaticPopupDialogs["EASYMAIL_CONFIRM_RETURN_SELECTED"] = {
+        text = "Return the %d selected mail(s)? COD and GM mail will be skipped.",
+        button1 = YES, button2 = CANCEL, timeout = 0, whileDead = true, hideOnEscape = true,
+        OnAccept = function(popup)
+            local data = popup.data
+            if not data or not snapshotsEqual(data.snapshot, module:GetInboxSnapshot()) then
+                module:ClearSelection(); addon:Print("Inbox changed; return cancelled."); return
+            end
+            local selected = getSelectionModule()
+            if not selected then return end
+            for index, value in pairs(selected.selection) do
+                if data.chosen[index] ~= value then return end
+            end
+            for index, value in pairs(data.chosen) do
+                if selected.selection[index] ~= value then return end
+            end
+            module:StartProcessing({ selectedAction = "return" })
+        end,
+    }
+    StaticPopup_Show("EASYMAIL_CONFIRM_RETURN_SELECTED", self:GetSelectedMailCount(), nil,
+        { snapshot = snapshot, chosen = chosen })
 end
 
 function module:HandleInboxRowClick(button)
+    if self.isProcessing or commandPending() then return end
     -- Forever already processes its configured auto-loot modifier before our post-hook.
     if isForeverClient() and IsModifiedClick and IsModifiedClick("MAILAUTOLOOTTOGGLE") then
         return
@@ -580,6 +722,7 @@ function module:HandleInboxRowClick(button)
         return
     end
 
+    if info.isGM then return end
     if IsControlKeyDown() then
         if info.codAmount and info.codAmount > 0 then
             addon:Print("Cannot return COD mail with Ctrl-click.")
@@ -593,6 +736,7 @@ function module:HandleInboxRowClick(button)
     if not IsShiftKeyDown() then
         return
     end
+    if info.codAmount > 0 then addon:Print("Open COD attachments manually to confirm payment."); return end
 
     if info.money and info.money > 0 then
         TakeInboxMoney(index)
@@ -724,7 +868,7 @@ function module:UpdateVisibleExpiryIndicators()
                     end
                     buttons.del.text:SetTextColor(1, 0.30, 0.30)
                     buttons.del:SetAlpha(1)
-                    buttons.del:SetEnabled(true)
+                    buttons.del:SetEnabled(not self.isProcessing)
                     buttons.holder:Show()
                 else
                     buttons.holder:Hide()
@@ -775,9 +919,7 @@ function module:IsMailProcessable(info, forcedType)
         return false
     end
 
-    if forcedType and info.mailType ~= forcedType then
-        return false
-    end
+    if forcedType then return info.mailType == forcedType and info.money > 0 end
 
     if not self:IsMailTypeEnabled(info) then
         return false
@@ -830,16 +972,18 @@ function module:FindNextLootableMail()
 end
 
 function module:FindNextSelectedMail()
+    local selection = getSelectionModule()
+    if not selection then return nil end
     for index = getInboxCount(), 1, -1 do
         if self:IsMailSelected(index) then
             local info = getMailInfo(index)
-            if info then
+            local allowed = info and not info.isGM and info.codAmount == 0
+            if allowed and (self:IsSelectedReturnRun() or self:IsMailProcessable(info)) then
                 return index, info
             end
-            self.selection[index] = nil
+            selection.selection[index] = nil
         end
     end
-
     return nil, nil
 end
 
@@ -847,88 +991,135 @@ function module:TrackMailType(mailType)
     self.stats.byType[mailType] = (self.stats.byType[mailType] or 0) + 1
 end
 
-function module:TakeFromMail(index, info)
-    self:EnsureStats()
+function module:BeginAction(index, info, action)
+    self.pending = { index=index, info=info, action=action, snapshot=self:GetInboxSnapshot(), elapsed=0 }
+    if action == "money" then TakeInboxMoney(index)
+    elseif action == "items" then AutoLootMailItem(index)
+    else ReturnInboxItem(index) end
+end
 
+function module:TakeFromMail(index, info)
     if self:GetEffectiveTakeMoney() and info.money > 0 then
-        self.stats.mails = self.stats.mails + 1
-        self.stats.money = self.stats.money + info.money
-        self:TrackMailType(info.mailType)
-        addon:Debug("Taking gold from mail " .. index)
-        TakeInboxMoney(index)
+        self:BeginAction(index, info, "money")
         return true
     end
-
     if self:GetEffectiveTakeItems() and info.hasItem then
-        local canFitAttachment, usableSlots = self:CanFitAnyInboxAttachment(index, info)
-        if not canFitAttachment then
+        local canFit = self:CanFitAnyInboxAttachment(index, info)
+        if not canFit then
             self.stats.bagStops = self.stats.bagStops + 1
             self:StopProcessing("reserved bag space reached")
             return false
         end
-
-        if usableSlots < (info.attachmentCount or 1) then
-            addon:Debug("Bag space is tighter than this mail's attachment count; trying to loot with " .. usableSlots .. " usable slot(s).")
-        end
-
-        self.stats.mails = self.stats.mails + 1
-        self.stats.items = self.stats.items + (info.attachmentCount or 1)
-        self:TrackMailType(info.mailType)
-        if info.codAmount > 0 then
-            self.stats.codSpent = self.stats.codSpent + info.codAmount
-        end
-        addon:Debug("Taking item from mail " .. index)
-        AutoLootMailItem(index)
+        self:BeginAction(index, info, "items")
         return true
     end
-
     return false
 end
 
-function module:ProcessNextSelectedReturn()
-    local index, info = self:FindNextSelectedMail()
-    if not index or not info then
-        self:StopProcessing()
-        return
+function module:ResolvePending(elapsed)
+    local pending = self.pending
+    if not pending then return true end
+    pending.elapsed = pending.elapsed + elapsed
+    local after = self:GetInboxSnapshot()
+    local change = expectedChange(pending.snapshot, after, pending.index)
+    if not change then
+        self:StopProcessing("inbox changed unexpectedly; select again")
+        return false
     end
-
-    if info.codAmount and info.codAmount > 0 then
-        self.stats.skippedCOD = (self.stats.skippedCOD or 0) + 1
-        self.selection[index] = nil
-        return
+    if change == "unchanged" then
+        if pending.elapsed >= 15 then self:StopProcessing("mail server did not confirm the action") end
+        return false
     end
-
-    self.stats.returned = (self.stats.returned or 0) + 1
-    self.selection[index] = nil
-    ReturnInboxItem(index)
+    local info = change == "changed" and getMailInfo(pending.index) or nil
+    if info and identity(info) ~= identity(pending.info) then
+        self:StopProcessing("inbox changed unexpectedly; select again")
+        return false
+    end
+    if pending.action == "return" and change ~= "removed" then
+        self:StopProcessing("return not confirmed")
+        return false
+    end
+    local old = pending.info
+    if pending.action == "return" then
+        self.stats.returned = (self.stats.returned or 0) + 1
+    else
+        local gold = math.max(0, old.money - (info and info.money or 0))
+        local items = math.max(0, old.attachmentCount - (info and info.attachmentCount or 0))
+        if (pending.action == "money" and gold == 0) or (pending.action == "items" and items == 0) then
+            self:StopProcessing("mail contents changed without a confirmed loot")
+            return false
+        end
+        self.stats.money = self.stats.money + gold
+        self.sessionMoney = (self.sessionMoney or 0) + gold
+        self.stats.items = self.stats.items + items
+        if old.codAmount > 0 and items > 0 then self.stats.codSpent = self.stats.codSpent + old.codAmount end
+        -- Count completed messages once, including mail that still contains text.
+        if not info or not self:IsMailProcessable(info) then
+            self.stats.mails = self.stats.mails + 1
+            self:TrackMailType(old.mailType)
+        end
+    end
+    self.pending = nil
+    local selection = getSelectionModule()
+    if selection then
+        selection:ReconcileAction(pending.index, change == "removed",
+            not info or not self:IsMailProcessable(info), after)
+    end
+    self.runSnapshot = after
+    self:UpdateVisibleSelections()
+    self:UpdateStatus()
+    return true
 end
 
-function module:ProcessNextMail()
-    if self:IsSelectedReturnRun() then
-        self:ProcessNextSelectedReturn()
+function module:WaitForMoreMail()
+    local shown, total = getTotalInboxCount()
+    if total <= shown or not CheckInbox then return false end
+    if shown >= 50 then self:StopProcessing("visible mailbox full; remaining mails are filtered"); return true end
+    local now = GetTime()
+    self.refreshStarted = self.refreshStarted or now
+    if now - self.refreshStarted >= 70 then
+        self:StopProcessing("more mail waiting; server refresh timed out")
+        return true
+    end
+    if not self.lastRefresh or now - self.lastRefresh >= 5 then
+        self.lastRefresh = now
+        CheckInbox()
+    end
+    self:UpdateStatus()
+    return true
+end
+
+function module:ProcessNextMail(elapsed)
+    if self.pending then self:ResolvePending(elapsed or self.interval); return end
+    if commandPending() then
+        self.commandWait = (self.commandWait or 0) + (elapsed or self.interval)
+        if self.commandWait >= 15 then self:StopProcessing("mail command still pending") end
         return
     end
-
-    if self:IsSelectedOpenRun() then
-        local selectedIndex, selectedInfo = self:FindNextSelectedMail()
-        if not selectedIndex or not selectedInfo then
-            self:StopProcessing()
-            return
-        end
-
-        if not self:TakeFromMail(selectedIndex, selectedInfo) and self.isProcessing then
-            self.selection[selectedIndex] = nil
-        end
+    self.commandWait = 0
+    local snapshot = self:GetInboxSnapshot()
+    if self.refreshStarted then
+        self.runSnapshot = snapshot
+    elseif self.runSnapshot and not snapshotsEqual(self.runSnapshot, snapshot) then
+        self:StopProcessing("inbox changed unexpectedly; select again")
         return
     end
-
-    local index, info = self:FindNextLootableMail()
+    local index, info
+    if self:IsSelectedOpenRun() or self:IsSelectedReturnRun() then
+        index, info = self:FindNextSelectedMail()
+    else
+        index, info = self:FindNextLootableMail()
+    end
     if not index or not info then
+        if not self:IsSelectedOpenRun() and not self:IsSelectedReturnRun() and self:WaitForMoreMail() then return end
         self:StopProcessing()
         return
     end
-
-    if not self:TakeFromMail(index, info) and self.isProcessing then
+    self.refreshStarted, self.lastRefresh = nil, nil
+    self.runSnapshot = snapshot
+    if self:IsSelectedReturnRun() then
+        self:BeginAction(index, info, "return")
+    elseif not self:TakeFromMail(index, info) and self.isProcessing then
         self:StopProcessing("nothing matched the current filters")
     end
 end
@@ -938,12 +1129,14 @@ function module:BuildTypeSummaryParts()
         nonAH = "non-AH",
         ahSold = "AH sold",
         ahCancelled = "AH cancelled",
+        ahExpired = "AH expired",
+        ahOutbid = "AH outbid",
         ahWon = "AH won",
         ahOther = "AH other",
     }
     local parts = {}
 
-    for _, key in ipairs({ "nonAH", "ahSold", "ahCancelled", "ahWon", "ahOther" }) do
+    for _, key in ipairs({ "nonAH", "ahSold", "ahCancelled", "ahExpired", "ahOutbid", "ahWon", "ahOther" }) do
         local count = self.stats.byType[key]
         if count and count > 0 then
             table.insert(parts, labels[key] .. " " .. count)
@@ -1010,7 +1203,7 @@ function module:BuildSummaryMessage()
 end
 
 function module:StartProcessing(options)
-    if self.isProcessing then
+    if self.isProcessing or commandPending() then
         return
     end
 
@@ -1029,6 +1222,16 @@ function module:StartProcessing(options)
         return
     end
 
+    local snapshot = self:GetInboxSnapshot()
+    local selection = getSelectionModule()
+    for _, key in ipairs(snapshot) do if key == "" then addon:Print("Inbox is still loading. Try again."); return end end
+    if selectedAction and (not selection or not selection:Validate(snapshot)) then
+        self:ClearSelection()
+        addon:Print("Inbox changed; select your mail again.")
+        return
+    end
+    self.pending, self.refreshStarted, self.lastRefresh, self.commandWait = nil, nil, nil, 0
+    self.runSnapshot = snapshot
     self.currentRun = {
         overrideFilters = overrideFilters,
         ahSoldOnly = ahSoldOnly,
@@ -1045,6 +1248,8 @@ function module:StartProcessing(options)
     self.timer = 0
     processor:Show()
     self:UpdateButtonState()
+    self:UpdateVisibleSelections()
+    self:UpdateVisibleExpiryIndicators()
 end
 
 function module:StopProcessing(reason)
@@ -1055,8 +1260,9 @@ function module:StopProcessing(reason)
     local finishedRun = self.currentRun
     local summary = self:BuildSummaryMessage()
     self.currentRun = nil
+    self.pending, self.runSnapshot, self.refreshStarted, self.lastRefresh = nil, nil, nil, nil
     self:UpdateButtonState()
-    if finishedRun and finishedRun.selectedAction then
+    if finishedRun then
         self:ClearSelection()
     end
     self:UpdateVisibleExpiryIndicators()
@@ -1065,6 +1271,7 @@ function module:StopProcessing(reason)
 end
 
 function module:ToggleSetting(key)
+    if self.isProcessing then return end
     local settings = self:GetSettings()
     settings[key] = not settings[key]
     self:UpdateButtonState()
@@ -1203,6 +1410,24 @@ function module:BuildMenuItems(anchor)
             end,
         },
         {
+            text = "AH Expired",
+            checked = settings.mailTypes.ahExpired,
+            keepShownOnClick = true,
+            func = function()
+                module:ToggleMailType("ahExpired")
+                addon:PopulateContextMenu(module.menuFrame, anchor, module:BuildMenuItems(anchor))
+            end,
+        },
+        {
+            text = "AH Outbid",
+            checked = settings.mailTypes.ahOutbid,
+            keepShownOnClick = true,
+            func = function()
+                module:ToggleMailType("ahOutbid")
+                addon:PopulateContextMenu(module.menuFrame, anchor, module:BuildMenuItems(anchor))
+            end,
+        },
+        {
             text = "Other AH Mail",
             checked = settings.mailTypes.ahOther,
             keepShownOnClick = true,
@@ -1237,6 +1462,56 @@ function module:TakeAllFromOpenMail()
     if info.money > 0 or info.hasItem then AutoLootMailItem(index) end
 end
 
+function module:GetOpenMailText()
+    if self.isProcessing or not OpenMailFrame or not OpenMailFrame:IsShown() or not GetInboxText then return nil end
+    local index = InboxFrame and InboxFrame.openMailID
+    if not index or index < 1 or index > getInboxCount() then return nil end
+    local info = getMailInfo(index)
+    if not info then return nil end
+    local body = GetInboxText(index)
+    if not addon.compat.IsPublicValue(body) then return nil end
+    return { subject=info.subject or "", sender=info.sender or "", body=body or "" }
+end
+
+function module:CopyOpenMailText()
+    local mail = self:GetOpenMailText()
+    if not mail then return end
+    addon:ShowCopyDialog("EasyMail - Mail Text", "From: "..mail.sender.."\nSubject: "..mail.subject.."\n\n"..mail.body)
+end
+
+local function composeIsEmpty()
+    for _, field in pairs({SendMailNameEditBox, SendMailSubjectEditBox, SendMailBodyEditBox}) do
+        if field:GetText() and field:GetText() ~= "" then return false end
+    end
+    for _, field in pairs({SendMailMoneyGold, SendMailMoneySilver, SendMailMoneyCopper}) do
+        if (tonumber(field:GetText()) or 0) > 0 then return false end
+    end
+    for slot = 1, ATTACHMENTS_MAX_SEND or 12 do
+        if GetSendMailItem and GetSendMailItem(slot) then return false end
+    end
+    local queue = addon.modules.MassSend
+    return not queue or (queue:GetQueueCount()==0 and not queue:IsActive())
+end
+
+function module:ForwardOpenMailText()
+    local mail = self:GetOpenMailText()
+    if not mail then return end
+    if not composeIsEmpty() then addon:Print("Finish or clear your existing draft first."); return end
+    if not MailFrameTab2 or not MailFrameTab2.Click or not SendMailSubjectEditBox or not SendMailBodyEditBox then
+        addon:Print("Forward draft unavailable here; use Copy Text."); return
+    end
+    MailFrameTab2:Click()
+    if not SendMailFrame or not SendMailFrame:IsShown() or not composeIsEmpty() then
+        addon:Print("Could not safely open a blank send draft."); return
+    end
+    local send = addon.modules.SendTools
+    if send then send.subjectEditedByUser = true; send.lastAutoSubject = nil end
+    SendMailSubjectEditBox:SetText("Fwd: "..mail.subject)
+    SendMailBodyEditBox:SetText("From: "..mail.sender.."\n\n"..mail.body)
+    if SendMailNameEditBox then SendMailNameEditBox:SetFocus() end
+    addon:Print("Forward draft created (text only). Choose a recipient and send manually.")
+end
+
 function module:EnsureOpenMailTools()
     if self.takeAllButton or not OpenMailFrame then return end
     local button = addon:CreateButton(OpenMailFrame, "Take All", 78, 22,
@@ -1252,6 +1527,16 @@ function module:EnsureOpenMailTools()
     end
     button:HookScript("OnShow", layout)
     layout()
+    local textButton = addon:CreateButton(OpenMailFrame, "Text", 48, 22,
+        "TOPRIGHT", OpenMailFrame, "TOPRIGHT", -8, -28)
+    textButton:SetScript("OnClick", function()
+        if not module.textMenu then module.textMenu=addon:CreateContextMenu("EasyMailTextMenu") end
+        addon:ToggleContextMenu(module.textMenu, textButton, {
+            {text="Copy mail text",func=function() module:CopyOpenMailText() end},
+            {text="Forward text to a new draft",func=function() module:ForwardOpenMailText() end},
+        })
+    end)
+    self.textButton = textButton
     self.takeAllButton = button
 end
 
@@ -1260,6 +1545,7 @@ function module:LayoutButtons()
 
     self.button:ClearAllPoints()
     self.menuButton:ClearAllPoints()
+    if self.selectAllButton then self.selectAllButton:ClearAllPoints() end
     if (isForeverClient() or addon:GetElvUISkins()) and MailFrame then
         -- Forever's InboxFrame is a content region, not the outer mail window.
         -- Center the complete 312px row in the footer below the inbox content.
@@ -1268,6 +1554,13 @@ function module:LayoutButtons()
     else
         self.button:SetPoint("BOTTOM", InboxFrame, "BOTTOM", -145, 102)
         self.menuButton:SetPoint("TOPRIGHT", InboxFrame, "TOPRIGHT", -68, -30)
+    end
+    if self.selectAllButton then
+        self.selectAllButton:SetPoint("RIGHT", self.menuButton, "LEFT", -5, 0)
+    end
+    if self.status then
+        self.status:ClearAllPoints()
+        self.status:SetPoint("BOTTOM", self.button, "TOP", 119, 2)
     end
 end
 
@@ -1337,7 +1630,8 @@ function module:EnsureUi()
     menuButton:ClearAllPoints()
     menuButton:SetPoint("TOPRIGHT", InboxFrame, "TOPRIGHT", -68, -30)
     menuButton:SetScript("OnClick", function()
-        module:ToggleMenu(menuButton)
+        local ux = addon.modules.UserExperience
+        if ux then ux:ShowSettings("Inbox") else module:ToggleMenu(menuButton) end
     end)
     menuButton:SetScript("OnEnter", function(selfButton)
         GameTooltip:SetOwner(selfButton, "ANCHOR_TOP")
@@ -1349,6 +1643,15 @@ function module:EnsureUi()
         GameTooltip:Hide()
     end)
 
+    local selectAllButton = addon:CreateButton(InboxFrame, "Select All", 76, 20, "RIGHT", menuButton, "LEFT", -5, 0)
+    selectAllButton:SetScript("OnClick", function()
+        local selection = getSelectionModule()
+        if selection then selection:SelectAll() end
+    end)
+    local status = InboxFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    status:SetText("")
+    self.selectAllButton = selectAllButton
+    self.status = status
     self.button = button
     self.openSelectedButton = openSelectedButton
     self.returnSelectedButton = returnSelectedButton
@@ -1384,6 +1687,9 @@ function module:EnsureUi()
         module:UpdateVisibleSelections()
     end)
 
+    InboxFrame:HookScript("OnHide", function()
+        if module.isProcessing then module:StopProcessing("inbox closed") end
+    end)
     self:HookPageNavigation()
 end
 
@@ -1421,8 +1727,9 @@ function module:OnInitialize()
             return
         end
 
+        local elapsed = module.timer
         module.timer = 0
-        module:ProcessNextMail()
+        module:ProcessNextMail(elapsed)
     end)
 
     processor:RegisterEvent("MAIL_INBOX_UPDATE")
@@ -1435,10 +1742,16 @@ function module:OnInitialize()
             module:UpdateButtonState()
             module:UpdateVisibleExpiryIndicators()
             module:UpdateVisibleSelections()
-            if module.isProcessing and not module:IsSelectedReturnRun() and not module:IsSelectedOpenRun() and not module:FindNextLootableMail() then
-                module:StopProcessing()
+            if not module.isProcessing then
+                local selection = getSelectionModule()
+                if selection and selection:GetSelectedMailCount() > 0 and not selection:Validate(module:GetInboxSnapshot()) then
+                    module:ClearSelection()
+                    addon:Print("Inbox changed; selection cleared for safety.")
+                end
             end
         elseif event == "MAIL_SHOW" then
+            module.sessionMoney = 0
+            module:ClearSelection()
             module:RefreshInboxPage(true)
             module:EnsureUi()
             module:HideBlizzardButton()
@@ -1446,8 +1759,9 @@ function module:OnInitialize()
             module:UpdateButtonState()
             module:UpdateVisibleExpiryIndicators()
             module:UpdateVisibleSelections()
-        elseif event == "MAIL_CLOSED" and module.isProcessing then
-            module:StopProcessing("mailbox closed")
+        elseif event == "MAIL_CLOSED" then
+            if module.isProcessing then module:StopProcessing("mailbox closed") end
+            module:ClearSelection()
         elseif event == "UI_ERROR_MESSAGE" and module.isProcessing then
             -- This event is global and can carry restricted combat errors too.
             if not addon.compat.IsPublicValue(arg1) or not addon.compat.IsPublicValue(arg2) then

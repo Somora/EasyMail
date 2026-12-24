@@ -17,6 +17,11 @@ module.definitions = {
             return classID == 7
         end,
     },
+    { key="cloth", text="Attach Cloth", match=function(classID, sub) return classID==7 and sub==5 end },
+    { key="herbs", text="Attach Herbs", match=function(classID, sub) return classID==7 and sub==9 end },
+    { key="ore", text="Attach Ore / Metal", match=function(classID, sub) return classID==7 and sub==7 end },
+    { key="leather", text="Attach Leather", match=function(classID, sub) return classID==7 and sub==6 end },
+    { key="enchanting", text="Attach Enchanting Materials", match=function(classID, sub) return classID==7 and sub==12 end },
     {
         key = "consumables",
         text = "Attach Consumables",
@@ -93,10 +98,9 @@ function module:AttachContainerItem(bag, slot)
         return false
     end
 
-    if CursorHasItem() then
-        ClickSendMailItemButton()
-        return not CursorHasItem()
-    end
+    if CursorHasItem() then return false end
+    local info = getContainerItemInfoCompat(bag, slot)
+    if not info or not addon.compat.IsPublicValue(info.isLocked) or info.isLocked then return false end
 
     if C_Container and C_Container.PickupContainerItem then
         C_Container.PickupContainerItem(bag, slot)
@@ -109,7 +113,7 @@ function module:AttachContainerItem(bag, slot)
     end
 
     ClickSendMailItemButton()
-    return true
+    return not CursorHasItem()
 end
 
 
@@ -117,26 +121,38 @@ function module:GetDefinitions()
     return self.definitions
 end
 
-function module:GetMatchCount(definition)
-    local count = 0
+-- Scan each readable, eligible bag slot once for all category counters.
+function module:GetMatchCounts()
+    local counts = {}
+    local settings = addon.GetSendToolsSettings and addon:GetSendToolsSettings() or {}
+    local bags = settings.quickAttachBags or {}
+    local public = addon.compat.IsPublicValue
     for bag = BACKPACK_CONTAINER or 0, addon.compat.GetLastBagIndex() do
-        local numSlots = getContainerNumSlotsCompat(bag) or 0
+        local numSlots = bags[bag] == false and 0 or getContainerNumSlotsCompat(bag) or 0
         for slot = 1, numSlots do
-            local itemInfo = getContainerItemInfoCompat(bag, slot)
-            local itemLink = getContainerItemLinkCompat(bag, slot)
-            if itemInfo and itemLink and not itemInfo.isLocked then
+            local itemInfo, itemLink = getContainerItemInfoCompat(bag, slot), getContainerItemLinkCompat(bag, slot)
+            if public(itemInfo) and public(itemLink) and itemInfo and itemLink and public(itemInfo.isLocked)
+                and not itemInfo.isLocked and public(itemInfo.stackCount) and GetItemInfo then
                 local _, _, _, _, _, _, _, maxStack, _, _, _, classID, subclassID = GetItemInfo(itemLink)
-                if definition.match(classID, subclassID, maxStack, itemLink, itemInfo.stackCount or 1) then
-                    count = count + 1
+                if public(classID) and public(subclassID) and public(maxStack) and classID ~= nil then
+                    for _, definition in ipairs(self.definitions) do
+                        if definition.match(classID, subclassID, maxStack, itemLink, itemInfo.stackCount or 1) then
+                            counts[definition.key] = (counts[definition.key] or 0) + 1
+                        end
+                    end
                 end
             end
         end
     end
-    return count
+    return counts
+end
+
+function module:GetMatchCount(definition)
+    return self:GetMatchCounts()[definition.key] or 0
 end
 
 function module:AttachByDefinition(definition)
-    if not SendMailFrame or not SendMailFrame:IsShown() then
+    if not SendMailFrame or not SendMailFrame:IsShown() or not GetItemInfo then
         return 0, 0
     end
 
@@ -149,7 +165,9 @@ function module:AttachByDefinition(definition)
     local attached = 0
     local matched = 0
     for bag = BACKPACK_CONTAINER or 0, addon.compat.GetLastBagIndex() do
-        local numSlots = getContainerNumSlotsCompat(bag) or 0
+        local settings = addon.GetSendToolsSettings and addon:GetSendToolsSettings() or {}
+        local bags = settings.quickAttachBags or {}
+        local numSlots = bags[bag] == false and 0 or getContainerNumSlotsCompat(bag) or 0
         for slot = 1, numSlots do
             if attached >= freeSlots then
                 return attached, matched
@@ -157,9 +175,11 @@ function module:AttachByDefinition(definition)
 
             local itemInfo = getContainerItemInfoCompat(bag, slot)
             local itemLink = getContainerItemLinkCompat(bag, slot)
-            if itemInfo and itemLink and not itemInfo.isLocked then
+            if addon.compat.IsPublicValue(itemInfo) and addon.compat.IsPublicValue(itemLink) and itemInfo and itemLink and addon.compat.IsPublicValue(itemInfo.isLocked) and not itemInfo.isLocked then
                 local _, _, _, _, _, _, _, maxStack, _, _, _, classID, subclassID = GetItemInfo(itemLink)
-                if definition.match(classID, subclassID, maxStack, itemLink, itemInfo.stackCount or 1) then
+                local public = addon.compat.IsPublicValue
+                if public(classID) and public(subclassID) and public(maxStack) and public(itemInfo.stackCount)
+                    and classID ~= nil and definition.match(classID, subclassID, maxStack, itemLink, itemInfo.stackCount or 1) then
                     matched = matched + 1
                     if self:AttachContainerItem(bag, slot) then
                         attached = attached + 1

@@ -2,7 +2,7 @@
 ## Title: Somora's EasyMail
 ## Notes: Lightweight mail quality-of-life addon built from scratch.
 ## Author: Somora
-## Version: 1.0.20
+## Version: 1.1.0
 ## SavedVariables: EasyMailDB
 ## OptionalDeps: ElvUI
 ## IconTexture: Interface\Icons\INV_Letter_15
@@ -15,6 +15,7 @@ Modules/MassSend.lua
 Modules/QuickAttach.lua
 Modules/BaganatorCompat.lua
 Modules/SendTools.lua
+Modules/UserExperience.lua
 
 
 
