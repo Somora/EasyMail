@@ -14,6 +14,7 @@ Modules/OpenAllSelect.lua
 Modules/MassSend.lua
 Modules/QuickAttach.lua
 Modules/BaganatorCompat.lua
+Modules/OneForAllCompat.lua
 Modules/SendTools.lua
 Modules/UserExperience.lua
 

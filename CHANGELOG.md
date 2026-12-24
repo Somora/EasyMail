@@ -3,6 +3,8 @@ All notable changes to this project will be documented in this file.
 
 ## Version 1.1.1
 
+- Recover the mailbox position when OneForAll’s movable-window feature leaves a visible mailbox without coordinates. Preserve the last valid position and leave other windows and settings untouched.
+
 - Fix Forever and ElvUI mailbox action buttons overlapping native Previous/Next page controls.
 - Keep Open All and AH Sold in the inbox header beside Select All, with Open/Return centered between the native page controls. The compact mail count is in the title bar; selection counts remain on the action buttons and session gold in the Open All tooltip/summary.
 - Do not create a detached action window or alter native tab visibility, frame movement or pagination.
