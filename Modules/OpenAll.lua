@@ -623,6 +623,16 @@ end
 function module:UpdateStatus()
     if not self.status then return end
     local shown, total = getTotalInboxCount()
+    if self.inlineLayout then
+        if self.isProcessing then
+            local stats = self.stats or {}
+            local count = self:IsSelectedReturnRun() and (stats.returned or 0) or (stats.mails or 0)
+            self.status:SetText(self.refreshStarted and "Waiting..." or (count .. " done"))
+        else
+            self.status:SetText(shown .. "/" .. total .. " mail")
+        end
+        return
+    end
     if self.isProcessing then
         local stats = self.stats or {}
         local text = self.refreshStarted and "Waiting for more mail..." or
@@ -638,8 +648,11 @@ end
 function module:BuildTooltip()
     local settings = self:GetSettings()
     local overrideNote = IsShiftKeyDown() and "Shift held: next click ignores mail type filters." or "Shift-click: ignore mail type filters once."
+    local shown, total = getTotalInboxCount()
     return {
         "Left click: process inbox",
+        "Mailbox: " .. shown .. "/" .. total .. " | Selected: " .. self:GetSelectedMailCount(),
+        "Session gold: " .. formatMoney(self.sessionMoney or 0),
         "Use AH Sold for auction sales only",
         "Use the small EM button for filters",
         overrideNote,
@@ -1540,112 +1553,49 @@ function module:EnsureOpenMailTools()
     self.takeAllButton = button
 end
 
--- The Forever mail frame (including ElvUI's skin) uses its bottom edge
--- for native page arrows. Give EasyMail its own footer instead of overlaying
--- those controls, and keep that footer below the Inbox/Send Mail tabs.
-local FOOTER_WIDTH = 322
-local FOOTER_HEIGHT = 44
-local FOOTER_GAP = 6
-local DEFAULT_TAB_CLEARANCE = 40
-
-local function coordinate(frame, method)
-    local frameType = type(frame)
-    if (frameType ~= "table" and frameType ~= "userdata") or type(frame[method]) ~= "function" then return nil end
-    local value = frame[method](frame)
-    if not addon.compat.IsPublicValue(value) or type(value) ~= "number" then return nil end
-    -- Compare physical coordinates even when a skin uses a different UI scale.
-    local scale = frame.GetEffectiveScale and frame:GetEffectiveScale() or 1
-    if not addon.compat.IsPublicValue(scale) or type(scale) ~= "number" or scale <= 0 then return nil end
-    return value * scale, scale
-end
-
-function module:PositionFooter()
-    local footer = self.footer
-    if not footer or not MailFrame then return end
-    local bottom, scale = coordinate(MailFrame, "GetBottom")
-    local tabClearance = DEFAULT_TAB_CLEARANCE
-    if bottom and scale then
-        local candidates = { MailFrameTab1, MailFrameTab2, MailFrame.Tab1, MailFrame.Tab2,
-            MailFrame.InboxTab, MailFrame.SendMailTab }
-        for _, tab in pairs(candidates) do
-            local tabBottom = coordinate(tab, "GetBottom")
-            if tabBottom then
-                tabClearance = math.max(tabClearance, (bottom - tabBottom) / scale)
-            end
-        end
-    end
-    footer:ClearAllPoints()
-    local gap = tabClearance + FOOTER_GAP
-    local screenBottom = coordinate(UIParent, "GetBottom") or 0
-    local top = coordinate(MailFrame, "GetTop")
-    local screenTop = coordinate(UIParent, "GetTop")
-    local screenRight = coordinate(UIParent, "GetRight")
-    local right = coordinate(MailFrame, "GetRight")
-    local left = coordinate(MailFrame, "GetLeft")
-    local screenLeft = coordinate(UIParent, "GetLeft") or 0
-    if bottom and scale and bottom - screenBottom < (gap + FOOTER_HEIGHT) * scale then
-        -- A mailbox moved unusually low on screen should not hide the toolbar
-        -- or push it back into the page arrows. Prefer the side nearest it.
-        local sideSpace = (FOOTER_WIDTH + FOOTER_GAP) * scale
-        if screenRight and right and screenRight - right >= sideSpace then
-            footer:SetPoint("TOPLEFT", MailFrame, "TOPRIGHT", FOOTER_GAP, 0)
-        elseif left and left - screenLeft >= sideSpace then
-            footer:SetPoint("TOPRIGHT", MailFrame, "TOPLEFT", -FOOTER_GAP, 0)
-        elseif top and screenTop and screenTop - top >= (FOOTER_HEIGHT + FOOTER_GAP) * scale then
-            footer:SetPoint("BOTTOM", MailFrame, "TOP", 0, FOOTER_GAP)
-        else
-            footer:SetPoint("TOP", MailFrame, "BOTTOM", 0, -gap)
-        end
-    else
-        footer:SetPoint("TOP", MailFrame, "BOTTOM", 0, -gap)
-    end
-end
-
-function module:CreateFooter()
-    if not MailFrame or not (isForeverClient() or addon:GetElvUISkins()) then
-        return nil
-    end
-    local footer = CreateFrame("Frame", nil, MailFrame, addon.compat.backdropTemplate)
-    footer:SetSize(FOOTER_WIDTH, FOOTER_HEIGHT)
-    if footer.SetBackdrop then
-        footer:SetBackdrop({
-            bgFile = "Interface\\Buttons\\WHITE8X8",
-            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-            edgeSize = 10,
-            insets = { left=2, right=2, top=2, bottom=2 },
-        })
-        footer:SetBackdropColor(0.06, 0.06, 0.06, 0.94)
-        footer:SetBackdropBorderColor(0.45, 0.45, 0.45, 1)
-    end
-    self.footer = footer
-    self:PositionFooter()
-    if not InboxFrame:IsShown() then footer:Hide() end
-    return footer
-end
-
+-- Forever and ElvUI use the original bottom edge for native page
+-- navigation. Keep both bulk actions in the existing header, and center the
+-- two selection actions in the footer between Prev and Next. All controls
+-- stay children of InboxFrame: no extra frame, tab or native visibility hooks.
 function module:LayoutButtons()
     if not self.button then return end
 
-    self.button:ClearAllPoints()
-    self.menuButton:ClearAllPoints()
-    if self.selectAllButton then self.selectAllButton:ClearAllPoints() end
-    if self.footer then
-        self:PositionFooter()
-        self.button:SetPoint("BOTTOMLEFT", self.footer, "BOTTOMLEFT", 5, 4)
+    local inline = MailFrame and (isForeverClient() or addon:GetElvUISkins()) and true or false
+    self.inlineLayout = inline
+    for _, button in ipairs({ self.button, self.ahSoldButton, self.openSelectedButton,
+        self.returnSelectedButton, self.menuButton, self.selectAllButton }) do
+        button:ClearAllPoints()
+    end
+    if inline then
         self.menuButton:SetPoint("TOPRIGHT", MailFrame, "TOPRIGHT", -16, -38)
-        if InboxFrame:IsShown() then self.footer:Show() else self.footer:Hide() end
-    else
-        self.button:SetPoint("BOTTOM", InboxFrame, "BOTTOM", -145, 102)
-        self.menuButton:SetPoint("TOPRIGHT", InboxFrame, "TOPRIGHT", -68, -30)
-    end
-    if self.selectAllButton then
         self.selectAllButton:SetPoint("RIGHT", self.menuButton, "LEFT", -5, 0)
-    end
-    if self.status then
-        self.status:ClearAllPoints()
-        if self.footer then
-            self.status:SetPoint("TOP", self.footer, "TOP", 0, -4)
-        else
+        self.ahSoldButton:SetWidth(64)
+        self.ahSoldButton:SetPoint("RIGHT", self.selectAllButton, "LEFT", -4, 0)
+        self.button:SetWidth(70)
+        self.button:SetPoint("RIGHT", self.ahSoldButton, "LEFT", -4, 0)
+        -- The two selection buttons occupy only the central 154px.
+        self.openSelectedButton:SetPoint("RIGHT", MailFrame, "BOTTOM", -4, 27)
+        self.returnSelectedButton:SetPoint("LEFT", MailFrame, "BOTTOM", 4, 27)
+        if self.status then
+            self.status:ClearAllPoints()
+            self.status:SetWidth(84)
+            self.status:SetJustifyH("RIGHT")
+            self.status:SetWordWrap(false)
+            self.status:SetPoint("TOPRIGHT", MailFrame, "TOPRIGHT", -32, -8)
+        end
+    else
+        self.button:SetWidth(74)
+        self.ahSoldButton:SetWidth(68)
+        self.button:SetPoint("BOTTOM", InboxFrame, "BOTTOM", -145, 102)
+        self.ahSoldButton:SetPoint("LEFT", self.button, "RIGHT", 8, 0)
+        self.openSelectedButton:SetPoint("LEFT", self.ahSoldButton, "RIGHT", 8, 0)
+        self.returnSelectedButton:SetPoint("LEFT", self.openSelectedButton, "RIGHT", 8, 0)
+        self.menuButton:SetPoint("TOPRIGHT", InboxFrame, "TOPRIGHT", -68, -30)
+        self.selectAllButton:SetPoint("RIGHT", self.menuButton, "LEFT", -5, 0)
+        if self.status then
+            self.status:ClearAllPoints()
+            self.status:SetWidth(0)
+            self.status:SetJustifyH("CENTER")
             self.status:SetPoint("BOTTOM", self.button, "TOP", 119, 2)
         end
     end
@@ -1659,7 +1609,7 @@ function module:EnsureUi()
 
     self:HideBlizzardButton()
 
-    local buttonAnchor = self:CreateFooter() or InboxFrame
+    local buttonAnchor = InboxFrame
 
     local button = addon:CreateButton(buttonAnchor, self.defaultButtonText, 74, 22, "BOTTOM", buttonAnchor, "BOTTOM", -145, 102)
     button:ClearAllPoints()
@@ -1775,18 +1725,9 @@ function module:EnsureUi()
     end)
 
     InboxFrame:HookScript("OnHide", function()
-        if module.footer then module.footer:Hide() end
         if module.isProcessing then module:StopProcessing("inbox closed") end
     end)
     self:HookPageNavigation()
-    if self.footer then
-        MailFrame:HookScript("OnSizeChanged", function()
-            module:PositionFooter()
-        end)
-        MailFrame:HookScript("OnDragStop", function()
-            module:PositionFooter()
-        end)
-    end
 end
 
 function module:HookPageNavigation()

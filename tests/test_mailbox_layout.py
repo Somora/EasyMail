@@ -1,4 +1,4 @@
-"""Validate the new mailbox footer using the same EnsureUi entry point as MAIL_SHOW."""
+"""Validate the integrated mailbox actions using the same EnsureUi entry point as MAIL_SHOW."""
 from pathlib import Path
 import unittest
 from lupa.lua51 import LuaRuntime
@@ -9,6 +9,9 @@ local methods = {}
 function methods:SetPoint(...) self.anchor = {...} end
 function methods:ClearAllPoints() self.anchor = nil end
 function methods:SetSize(w,h) self.width=w; self.height=h end
+function methods:SetWidth(w) self.width=w end
+function methods:SetJustifyH(v) self.justify=v end
+function methods:SetWordWrap(v) self.wrap=v end
 function methods:GetBottom() return self.bottom end
 function methods:GetTop() return self.top end
 function methods:GetLeft() return self.left end
@@ -71,62 +74,67 @@ class MailboxLayoutTests(unittest.TestCase):
             inbox.UpdateVisibleExpiryIndicators=function() end
         ''')
 
-    def test_forever_keeps_native_navigation_and_tabs_clear(self):
+    def test_forever_keeps_all_buttons_in_the_inbox_and_navigation_clear(self):
         self.lua.execute('''
             inbox:EnsureUi()
-            local bar=inbox.footer
-            assert(bar and bar:IsShown() and bar.parent==MailFrame)
-            assert(bar.anchor[1]=="TOP" and bar.anchor[2]==MailFrame and bar.anchor[3]=="BOTTOM")
-            assert(bar.anchor[5] <= -(MailFrame:GetBottom()-MailFrameTab2:GetBottom())-6)
-            assert(inbox.button.parent==bar and inbox.ahSoldButton.parent==bar)
-            assert(inbox.openSelectedButton.parent==bar and inbox.returnSelectedButton.parent==bar)
-            assert(inbox.status.parent==bar and inbox.status.anchor[2]==bar)
-            assert(inbox.button.anchor[1]=="BOTTOMLEFT" and inbox.button.anchor[2]==bar)
-            assert(inbox.ahSoldButton.anchor[2]==inbox.button and inbox.openSelectedButton.anchor[2]==inbox.ahSoldButton)
-            assert(inbox.returnSelectedButton.anchor[2]==inbox.openSelectedButton)
+            assert(inbox.footer==nil and inbox.inlineLayout)
+            for _,control in ipairs({inbox.button,inbox.ahSoldButton,inbox.openSelectedButton,
+                inbox.returnSelectedButton,inbox.status,inbox.menuButton,inbox.selectAllButton}) do
+                assert(control.parent==InboxFrame)
+            end
+            assert(inbox.menuButton.anchor[2]==MailFrame)
+            assert(inbox.selectAllButton.anchor[2]==inbox.menuButton)
+            assert(inbox.ahSoldButton.anchor[2]==inbox.selectAllButton)
+            assert(inbox.button.anchor[2]==inbox.ahSoldButton)
+            -- With 338px mailbox width, the header starts at x71, clear of the icon.
+            assert(338-16-28-5-76-4-64-4-70>=65)
+            assert(inbox.openSelectedButton.anchor[1]=="RIGHT" and inbox.openSelectedButton.anchor[2]==MailFrame)
+            assert(inbox.openSelectedButton.anchor[3]=="BOTTOM" and inbox.openSelectedButton.anchor[4]==-4)
+            assert(inbox.returnSelectedButton.anchor[1]=="LEFT" and inbox.returnSelectedButton.anchor[4]==4)
+            assert(inbox.openSelectedButton.width+inbox.returnSelectedButton.width+8 <= 160)
+            assert(inbox.status.anchor[2]==MailFrame and inbox.status.anchor[3]=="TOPRIGHT")
+            assert(inbox.status.width==84 and inbox.status.text=="0/0 mail")
             assert(InboxFrame.PrevPageButton.anchor==priorPrev and InboxFrame.NextPageButton.anchor==priorNext)
-            assert(inbox.menuButton.parent==InboxFrame and inbox.selectAllButton.parent==InboxFrame)
-            InboxFrame:Hide(); assert(not bar:IsShown())
-            InboxFrame:Show(); assert(bar:IsShown())
-            inbox:EnsureUi(); assert(inbox.footer==bar)
+            assert(MailFrame.scripts.OnShow==nil and MailFrame.scripts.OnHide==nil)
+            assert(MailFrame.scripts.OnSizeChanged==nil and MailFrame.scripts.OnDragStop==nil)
+            local first=inbox.button
+            InboxFrame:Hide(); InboxFrame:Show()
+            inbox:EnsureUi(); assert(inbox.button==first)
         ''')
 
-    def test_skinned_client_uses_same_non_overlapping_footer(self):
+    def test_skinned_client_uses_same_non_overlapping_controls(self):
         self.lua.execute('''
             client=120107; elv=true
             inbox:EnsureUi()
-            assert(inbox.footer and inbox.button.parent==inbox.footer)
-            assert(inbox.footer.anchor[3]=="BOTTOM")
+            assert(inbox.inlineLayout and inbox.footer==nil)
+            assert(inbox.button.parent==InboxFrame and inbox.button.anchor[2]==inbox.ahSoldButton)
+            assert(inbox.returnSelectedButton.anchor[2]==MailFrame)
             assert(InboxFrame.PrevPageButton.anchor==priorPrev and InboxFrame.NextPageButton.anchor==priorNext)
         ''')
 
-    def test_scaled_deeper_tabs_determine_clearance(self):
+    def test_compact_progress_and_summary_do_not_change_panel_visibility(self):
         self.lua.execute('''
-            MailFrame.bottom=300; MailFrame.scale=1.5
-            MailFrameTab1.bottom=300; MailFrameTab1.scale=1
-            MailFrameTab2.bottom=350; MailFrameTab2.scale=1
             inbox:EnsureUi()
-            assert(inbox.footer.anchor[5] <= -106)
-        ''')
-
-    def test_low_positioned_mailbox_uses_side_dock(self):
-        self.lua.execute('''
-            MailFrame.bottom=30; MailFrame.top=470
-            inbox:EnsureUi()
-            assert(inbox.footer.anchor[1]=="TOPLEFT" and inbox.footer.anchor[3]=="TOPRIGHT")
-            MailFrame.bottom=300
-            MailFrame.scripts.OnDragStop()
-            assert(inbox.footer.anchor[1]=="TOP" and inbox.footer.anchor[3]=="BOTTOM")
+            inbox.isProcessing=true; inbox.stats={mails=7,money=120}
+            inbox:UpdateStatus(); assert(inbox.status.text=="7 done")
+            inbox.refreshStarted=1; inbox:UpdateStatus(); assert(inbox.status.text=="Waiting...")
+            inbox.isProcessing=false
+            inbox:UpdateStatus(); assert(inbox.status.text=="0/0 mail")
+            InboxFrame:Hide()
+            assert(MailFrame:IsShown() and not InboxFrame:IsShown())
+            InboxFrame:Show()
+            assert(MailFrame:IsShown() and InboxFrame:IsShown())
         ''')
 
     def test_classic_default_does_not_change_old_action_layout(self):
         self.lua.execute('''
             client=11509
             inbox:EnsureUi()
-            assert(inbox.footer==nil and inbox.button.parent==InboxFrame)
+            assert(inbox.footer==nil and not inbox.inlineLayout and inbox.button.parent==InboxFrame)
             assert(inbox.button.anchor[2]==InboxFrame and inbox.button.anchor[4]==-145 and inbox.button.anchor[5]==102)
             assert(inbox.status.anchor[2]==inbox.button)
         ''')
+
 
 if __name__ == "__main__":
     unittest.main()
