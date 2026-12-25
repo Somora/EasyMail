@@ -6,6 +6,7 @@ local module = {}
 module.isProcessing = false
 module.timer = 0
 module.interval = 0.35
+local ACTION_TIMEOUT = 30
 module.button = nil
 module.openSelectedButton = nil
 module.returnSelectedButton = nil
@@ -73,6 +74,7 @@ local function countAttachments(index)
     local total = 0
     for attachmentIndex = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
         local itemName = GetInboxItem(index, attachmentIndex)
+        if not addon.compat.IsPublicValue(itemName) then return nil end
         if itemName then
             total = total + 1
         end
@@ -92,6 +94,7 @@ end
 
 local function detectMailType(index, sender, subject)
     local invoiceType = GetInboxInvoiceInfo and GetInboxInvoiceInfo(index)
+    if not addon.compat.IsPublicValue(invoiceType) then return nil end
     if invoiceType == "seller" then return "ahSold" end
     if invoiceType == "buyer" then return "ahWon" end
     if invoiceType == "cancel" then return "ahCancelled" end
@@ -122,7 +125,12 @@ local function getMailInfo(index)
     if not public(sender) or not public(subject) or not public(money) or not public(codAmount)
         or not public(daysLeft) or not public(hasItem) or not public(isGM) then return nil end
     if not sender or sender == "" then return nil end
-    if type(hasItem) == "number" then hasItem = hasItem > 0 end
+    local declaredItems = type(hasItem) == "number" and hasItem or nil
+    if declaredItems then hasItem = declaredItems > 0 end
+    local attachments = hasItem and countAttachments(index) or 0
+    local readableAttachments = attachments ~= nil and (not hasItem or attachments > 0)
+        and (not declaredItems or declaredItems == attachments)
+    local mailType = detectMailType(index, sender, subject)
     return {
         sender = sender,
         subject = subject,
@@ -130,9 +138,10 @@ local function getMailInfo(index)
         codAmount = codAmount or 0,
         daysLeft = daysLeft or 0,
         hasItem = hasItem,
-        attachmentCount = hasItem and countAttachments(index) or 0,
+        attachmentCount = attachments or 0,
+        snapshotReadable = readableAttachments and mailType ~= nil,
         isGM = isGM,
-        mailType = detectMailType(index, sender, subject),
+        mailType = mailType or "ahOther",
     }
 end
 
@@ -151,6 +160,8 @@ local function fingerprint(index, info)
         for slot = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
             local name, itemID, _, count = GetInboxItem(index, slot)
             local link = GetInboxItemLink and GetInboxItemLink(index, slot)
+            local public = addon.compat.IsPublicValue
+            if not public(name) or not public(itemID) or not public(count) or not public(link) then return "" end
             if name then
                 table.insert(parts, encode(slot) .. encode(link or itemID or name) .. encode(count))
             end
@@ -163,9 +174,14 @@ function module:GetInboxSnapshot()
     local snapshot = {}
     for i = 1, getInboxCount() do
         local info = getMailInfo(i)
-        snapshot[i] = info and fingerprint(i, info) or ""
+        snapshot[i] = info and info.snapshotReadable and fingerprint(i, info) or ""
     end
     return snapshot
+end
+
+local function snapshotReady(snapshot)
+    for _, key in ipairs(snapshot) do if key == "" then return false end end
+    return true
 end
 
 local function snapshotsEqual(before, after)
@@ -191,6 +207,21 @@ local function expectedChange(before, after, index)
         if before[index] ~= after[index] then return "changed" end
         return "unchanged"
     end
+end
+
+-- When the server exposes the next mail as one is removed, the visible row
+-- count can stay at 50. Only accept this if previously known hidden mail exists,
+-- the total has fallen, every other old row remains in order, and the number
+-- of exact target fingerprints fell. Selected/return runs never use this path.
+local function refillRemoval(before, after, index)
+    if #after < #before or not before[index] then return false end
+    for i=1,#before-1 do
+        if after[i] ~= before[i < index and i or i+1] then return false end
+    end
+    local oldCount,newCount=0,0
+    for _,key in ipairs(before) do if key==before[index] then oldCount=oldCount+1 end end
+    for _,key in ipairs(after) do if key==before[index] then newCount=newCount+1 end end
+    return newCount < oldCount
 end
 
 local function getTotalInboxCount()
@@ -1005,7 +1036,12 @@ function module:TrackMailType(mailType)
 end
 
 function module:BeginAction(index, info, action)
-    self.pending = { index=index, info=info, action=action, snapshot=self:GetInboxSnapshot(), elapsed=0 }
+    local snapshot=self:GetInboxSnapshot()
+    if not snapshotReady(snapshot) or not snapshotsEqual(self.runSnapshot or snapshot,snapshot) then
+        return false
+    end
+    local _,total=getTotalInboxCount()
+    self.pending = { index=index, info=info, action=action, snapshot=snapshot, total=total, elapsed=0 }
     if action == "money" then TakeInboxMoney(index)
     elseif action == "items" then AutoLootMailItem(index)
     else ReturnInboxItem(index) end
@@ -1033,35 +1069,57 @@ function module:ResolvePending(elapsed)
     local pending = self.pending
     if not pending then return true end
     pending.elapsed = pending.elapsed + elapsed
+    local function wait(reason)
+        pending.candidate = nil
+        if pending.elapsed >= ACTION_TIMEOUT then self:StopProcessing(reason) end
+        return false
+    end
+    if commandPending() then return wait("mail command still pending; no action repeated") end
     local after = self:GetInboxSnapshot()
+    if not snapshotReady(after) then return wait("mail data did not finish loading; no action repeated") end
     local change = expectedChange(pending.snapshot, after, pending.index)
-    if not change then
-        self:StopProcessing("inbox changed unexpectedly; select again")
-        return false
+    local refill = false
+    if not self:IsSelectedOpenRun() and not self:IsSelectedReturnRun()
+        and pending.total > #pending.snapshot then
+        local _, total = getTotalInboxCount()
+        if total < pending.total and refillRemoval(pending.snapshot, after, pending.index) then
+            change,refill = "removed",true
+        end
     end
-    if change == "unchanged" then
-        if pending.elapsed >= 15 then self:StopProcessing("mail server did not confirm the action") end
-        return false
-    end
+    if not change then return wait("inbox changed unexpectedly; select again (no action repeated)") end
+    if change == "unchanged" then return wait("mail server did not confirm the action; no action repeated") end
     local info = change == "changed" and getMailInfo(pending.index) or nil
-    if info and identity(info) ~= identity(pending.info) then
-        self:StopProcessing("inbox changed unexpectedly; select again")
-        return false
+    if change == "changed" then
+        -- Invoice classification may change after the gold is removed. Sender,
+        -- subject and GM identity still have to match the original row.
+        if not info or not info.snapshotReadable or info.sender~=pending.info.sender
+            or info.subject~=pending.info.subject or (not not info.isGM)~=(not not pending.info.isGM) then
+            return wait("inbox changed unexpectedly; select again (no action repeated)")
+        end
     end
     if pending.action == "return" and change ~= "removed" then
-        self:StopProcessing("return not confirmed")
-        return false
+        return wait("return not confirmed; no action repeated")
     end
     local old = pending.info
+    if pending.action ~= "return" then
+        local gold = math.max(0, old.money - (info and info.money or 0))
+        local items = math.max(0, old.attachmentCount - (info and info.attachmentCount or 0))
+        if (pending.action == "money" and gold == 0) or (pending.action == "items" and items == 0) then
+            return wait("mail contents did not confirm loot; no action repeated")
+        end
+    end
+    -- At least two identical readable observations, with no pending command,
+    -- prevent an interim multi-attachment update from advancing the queue.
+    if not pending.candidate or not snapshotsEqual(pending.candidate,after) then
+        if pending.elapsed >= ACTION_TIMEOUT then self:StopProcessing("mail update did not settle; no action repeated"); return false end
+        pending.candidate=after
+        return false
+    end
     if pending.action == "return" then
         self.stats.returned = (self.stats.returned or 0) + 1
     else
         local gold = math.max(0, old.money - (info and info.money or 0))
         local items = math.max(0, old.attachmentCount - (info and info.attachmentCount or 0))
-        if (pending.action == "money" and gold == 0) or (pending.action == "items" and items == 0) then
-            self:StopProcessing("mail contents changed without a confirmed loot")
-            return false
-        end
         self.stats.money = self.stats.money + gold
         self.sessionMoney = (self.sessionMoney or 0) + gold
         self.stats.items = self.stats.items + items
@@ -1074,7 +1132,9 @@ function module:ResolvePending(elapsed)
     end
     self.pending = nil
     local selection = getSelectionModule()
-    if selection then
+    if selection and refill then
+        selection:ClearSelection()
+    elseif selection then
         selection:ReconcileAction(pending.index, change == "removed",
             not info or not self:IsMailProcessable(info), after)
     end
@@ -1106,17 +1166,35 @@ function module:ProcessNextMail(elapsed)
     if self.pending then self:ResolvePending(elapsed or self.interval); return end
     if commandPending() then
         self.commandWait = (self.commandWait or 0) + (elapsed or self.interval)
-        if self.commandWait >= 15 then self:StopProcessing("mail command still pending") end
+        if self.commandWait >= ACTION_TIMEOUT then self:StopProcessing("mail command still pending") end
         return
     end
     self.commandWait = 0
     local snapshot = self:GetInboxSnapshot()
+    local selected = self:IsSelectedOpenRun() or self:IsSelectedReturnRun()
+    if not snapshotReady(snapshot) then
+        self.idleWait=(self.idleWait or 0)+(elapsed or self.interval)
+        self.idleCandidate=nil
+        if self.idleWait>=ACTION_TIMEOUT then self:StopProcessing("inbox data did not finish loading") end
+        return
+    end
     if self.refreshStarted then
         self.runSnapshot = snapshot
     elseif self.runSnapshot and not snapshotsEqual(self.runSnapshot, snapshot) then
-        self:StopProcessing("inbox changed unexpectedly; select again")
-        return
+        if selected then self:StopProcessing("inbox changed unexpectedly; select again"); return end
+        -- A bulk run can safely re-scan freshly read indices once the mailbox
+        -- settles. No selected or return actions may use this relaxation.
+        if not self.idleCandidate or not snapshotsEqual(self.idleCandidate,snapshot) then
+            self.idleWait=(self.idleWait or 0)+(elapsed or self.interval)
+            self.idleCandidate=snapshot
+            if self.idleWait>=ACTION_TIMEOUT then self:StopProcessing("inbox updates did not settle") end
+            return
+        end
+        self.runSnapshot=snapshot
+        local selection=getSelectionModule()
+        if selection then selection:ClearSelection() end
     end
+    self.idleWait,self.idleCandidate=0,nil
     local index, info
     if self:IsSelectedOpenRun() or self:IsSelectedReturnRun() then
         index, info = self:FindNextSelectedMail()
@@ -1216,7 +1294,9 @@ function module:BuildSummaryMessage()
 end
 
 function module:StartProcessing(options)
-    if self.isProcessing or commandPending() then
+    if self.isProcessing then return end
+    if commandPending() then
+        addon:Print("The mail server is still processing an earlier action. Wait for it to finish before starting again.")
         return
     end
 
@@ -1244,6 +1324,7 @@ function module:StartProcessing(options)
         return
     end
     self.pending, self.refreshStarted, self.lastRefresh, self.commandWait = nil, nil, nil, 0
+    self.idleWait,self.idleCandidate=0,nil
     self.runSnapshot = snapshot
     self.currentRun = {
         overrideFilters = overrideFilters,
@@ -1274,6 +1355,7 @@ function module:StopProcessing(reason)
     local summary = self:BuildSummaryMessage()
     self.currentRun = nil
     self.pending, self.runSnapshot, self.refreshStarted, self.lastRefresh = nil, nil, nil, nil
+    self.idleWait,self.idleCandidate=0,nil
     self:UpdateButtonState()
     if finishedRun then
         self:ClearSelection()
@@ -1805,12 +1887,17 @@ function module:OnInitialize()
                 return
             end
             local message = arg2 or arg1
-            if message == ERR_INV_FULL or message == ERR_ITEM_MAX_COUNT or message == ERR_ITEM_MAX_COUNT_SOCKETED then
-                if module:GetSettings().stopOnBagsFull then
-                    module:StopProcessing("bags full")
+            local pending = module.pending
+            -- These events are global. A bag or COD error is relevant only
+            -- while receiving an attachment, never while AH Sold takes gold.
+            if pending and pending.action == "items" and message then
+                if message == ERR_INV_FULL or message == ERR_ITEM_MAX_COUNT or message == ERR_ITEM_MAX_COUNT_SOCKETED then
+                    if module:GetSettings().stopOnBagsFull then
+                        module:StopProcessing("bags full")
+                    end
+                elseif message == ERR_NOT_ENOUGH_MONEY and pending.info.codAmount > 0 then
+                    module:StopProcessing("not enough money for COD")
                 end
-            elseif message == ERR_NOT_ENOUGH_MONEY then
-                module:StopProcessing("not enough money for COD")
             end
         end
     end)

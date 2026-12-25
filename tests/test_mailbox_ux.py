@@ -17,6 +17,7 @@ EasyMail.modules={}
 function EasyMail:Print(s) table.insert(messages,s) end
 function EasyMail:Debug() end
 GetTime=function() return clock end
+IsShiftKeyDown=function() return false end
 GetMoneyString=function(n) return tostring(n) end
 GetInboxNumItems=function() return #mail,total or #mail end
 GetInboxHeaderInfo=function(i)
@@ -83,12 +84,13 @@ class InboxUXTests(unittest.TestCase):
             assert(#calls==1 and calls[1][2]==3 and inbox.stats.money==0)
             inbox:ProcessNextMail(.35); assert(#calls==1)
             table.remove(mail,3)
+            inbox:ProcessNextMail(.35); assert(inbox.stats.money==0 and #calls==1)
             inbox:ProcessNextMail(.35)
             assert(inbox.stats.money==30 and selectMail:IsMailSelected(1))
             inbox:ProcessNextMail(.35)
             assert(#calls==2 and calls[2][2]==1)
             table.remove(mail,1)
-            inbox:ProcessNextMail(.35)
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
             inbox:ProcessNextMail(.35)
             assert(not inbox.isProcessing and inbox.stats.money==40 and #mail==1 and mail[1].sender=="Bob")
         ''')
@@ -100,7 +102,8 @@ class InboxUXTests(unittest.TestCase):
             inbox:ProcessNextMail(.35)
             assert(#calls==1 and calls[1][2]==2)
             table.remove(mail,1)
-            inbox:ProcessNextMail(.35)
+            inbox:ProcessNextMail(.35); assert(inbox.isProcessing and #calls==1)
+            inbox:ProcessNextMail(31)
             assert(not inbox.isProcessing and #calls==1 and inbox.stats.money==0)
         ''')
 
@@ -112,7 +115,7 @@ class InboxUXTests(unittest.TestCase):
             inbox:StartProcessing({selectedAction="return"})
             inbox:ProcessNextMail(.35)
             assert(#calls==1 and calls[1][1]=="return" and calls[1][2]==3)
-            table.remove(mail,3); inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            table.remove(mail,3); inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
             assert(not inbox.isProcessing and #calls==1 and inbox.stats.returned==1)
         ''')
 
@@ -121,10 +124,10 @@ class InboxUXTests(unittest.TestCase):
             add("Alice","A",10,{"item:A","item:B"})
             inbox:StartProcessing({})
             inbox:ProcessNextMail(.35); mail[1].money=0
-            inbox:ProcessNextMail(.35); assert(inbox.stats.money==10 and inbox.stats.mails==0)
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35); assert(inbox.stats.money==10 and inbox.stats.mails==0)
             inbox:ProcessNextMail(.35); assert(calls[2][1]=="items")
             mail[1].items={}
-            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
             assert(inbox.stats.mails==1 and inbox.stats.items==2 and inbox.stats.money==10)
         ''')
 
@@ -133,12 +136,12 @@ class InboxUXTests(unittest.TestCase):
             add("Alice","A",10); total=2
             inbox:StartProcessing({})
             inbox:ProcessNextMail(.35); table.remove(mail,1); total=1
-            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
             assert(requests==1 and inbox.isProcessing)
             add("Bob","B",20); clock=2
             inbox:ProcessNextMail(.35); assert(#calls==2)
             table.remove(mail,1); total=0
-            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
             assert(not inbox.isProcessing and inbox.stats.money==30)
         ''')
 
@@ -146,13 +149,89 @@ class InboxUXTests(unittest.TestCase):
         self.lua.execute('''
             add("Alice","A",10)
             inbox:StartProcessing({})
-            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(16)
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(31)
             assert(not inbox.isProcessing and #calls==1 and inbox.stats.money==0)
             inbox:StartProcessing({})
             inbox:ProcessNextMail(.35)
             inbox:HandleButtonClick(nil,"LeftButton")
             assert(not inbox.isProcessing and #calls==2)
         ''')
+
+    def test_bulk_refill_at_50_visible_mails(self):
+        self.lua.execute("""
+            for i=1,50 do
+                add("Auction House","Sold "..i,10); mail[i].invoice="seller"
+            end
+            total=51
+            inbox:HandleAhSoldButtonClick()
+            inbox:ProcessNextMail(.35); assert(#calls==1 and calls[1][2]==50)
+            table.remove(mail,50); add("Auction House","Sold 51",25); mail[50].invoice="seller"
+            total=50
+            inbox:ProcessNextMail(.35); assert(#calls==1 and inbox.stats.money==0)
+            inbox:ProcessNextMail(.35); assert(inbox.stats.money==10 and inbox.isProcessing)
+            inbox:ProcessNextMail(.35); assert(#calls==2 and calls[2][2]==50)
+            table.remove(mail,50); total=49
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            assert(inbox.stats.money==35 and inbox.isProcessing)
+        """)
+
+    def test_transient_unreadable_target_never_counts_as_removed(self):
+        self.lua.execute("""
+            add("Alice","A",10); add("Bob","B",20)
+            inbox:HandleButtonClick(nil,"LeftButton")
+            inbox:ProcessNextMail(.35); assert(#calls==1)
+            mail[2].sender=nil
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            assert(inbox.isProcessing and inbox.stats.money==0 and #calls==1)
+            mail[2].sender="Bob"; table.remove(mail,2)
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            assert(inbox.stats.money==20)
+            inbox:ProcessNextMail(.35)
+            assert(#calls==2 and calls[2][2]==1)
+        """)
+
+    def test_multi_attachment_and_slow_command_are_confirmed_once(self):
+        self.lua.execute("""
+            add("Alice","A",0,{"item:A","item:B","item:C"})
+            local pending=false
+            C_Mail={IsCommandPending=function() return pending end}
+            inbox:StartProcessing({})
+            inbox:ProcessNextMail(.35)
+            pending=true; table.remove(mail[1].items,1)
+            inbox:ProcessNextMail(18)
+            assert(inbox.isProcessing and #calls==1 and inbox.stats.items==0)
+            pending=false; inbox:ProcessNextMail(.35)
+            table.remove(mail[1].items,1); inbox:ProcessNextMail(.35)
+            table.remove(mail[1].items,1); inbox:ProcessNextMail(.35)
+            assert(inbox.stats.items==0 and #calls==1)
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            assert(not inbox.isProcessing and inbox.stats.items==3 and #calls==1)
+        """)
+
+    def test_late_row_removal_rescans_bulk_without_wrong_index(self):
+        self.lua.execute("""
+            add("Alice","A",10); add("Bob","B",20)
+            inbox:StartProcessing({})
+            inbox:ProcessNextMail(.35)
+            mail[2].money=0
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(.35)
+            assert(inbox.stats.money==20)
+            table.remove(mail,2)
+            inbox:ProcessNextMail(.35); assert(#calls==1 and inbox.isProcessing)
+            inbox:ProcessNextMail(.35)
+            assert(#calls==2 and calls[2][2]==1)
+        """)
+
+    def test_selected_never_retargets_automatically_after_refill(self):
+        self.lua.execute("""
+            add("Alice","A",10); add("Bob","B",20)
+            total=3; selectMail:SelectAll()
+            inbox:StartProcessing({selectedAction="return"})
+            inbox:ProcessNextMail(.35)
+            table.remove(mail,2); add("Claire","C",30); total=2
+            inbox:ProcessNextMail(.35); inbox:ProcessNextMail(31)
+            assert(not inbox.isProcessing and #calls==1 and (inbox.stats.returned or 0)==0)
+        """)
 
     def test_localized_auction_filters_and_forced_sold(self):
         self.lua.execute('''

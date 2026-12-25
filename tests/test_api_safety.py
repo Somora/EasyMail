@@ -233,11 +233,16 @@ class ApiSafetyTests(unittest.TestCase):
             module.StopProcessing = function(self, reason) stopped=reason end
             module:OnInitialize()
             module.isProcessing = true
+            module.pending = {action="items", info={codAmount=0}}
             local secret = {}
             issecretvalue = function(v) return rawequal(v, secret) end
             processor.OnEvent(nil, "UI_ERROR_MESSAGE", secret, secret)
             assert(stopped == nil)
             ERR_INV_FULL = "full"
+            module.pending.action = "money"
+            processor.OnEvent(nil, "UI_ERROR_MESSAGE", 1, "full")
+            assert(stopped == nil)
+            module.pending.action = "items"
             processor.OnEvent(nil, "UI_ERROR_MESSAGE", 1, "full")
             assert(stopped == "bags full")
         ''')
