@@ -106,9 +106,9 @@ function module:EnsurePanel()
     frame.subtitle:SetWidth(416)
     frame.subtitle:SetWordWrap(true)
     frame.tabs = {}
-    for i, tab in ipairs({"Contacts", "Quick Attach", "Inbox", "Sending"}) do
+    for i, tab in ipairs({"Contacts", "Quick Attach", "Rules", "Inbox", "Sending"}) do
         local name = tab
-        frame.tabs[name] = button(frame, name, 104, 13 + (i-1)*108, -39, function()
+        frame.tabs[name] = button(frame, name, 83, 13 + (i-1)*86, -39, function()
             module:ShowSettings(name)
         end)
     end
@@ -193,7 +193,34 @@ function module:Rows()
             local index = bag
             toggleRow(rows, settings.quickAttachBags, index, bag == 0 and "Include backpack" or ("Include bag "..bag))
         end
+    elseif self.tab == "Rules" then
+        local quick=addon.modules.QuickAttach
+        local rules=addon:GetSendToolsSettings().mailRules
+        if quick then
+            for _,definition in ipairs(quick:GetDefinitions()) do
+                local def=definition
+                local recipient=rules[def.key]
+                table.insert(rows,{text=def.text.." > "..(recipient or "not set").." (set/clear)",action=function()
+                    local input=self.panel.search:GetText() or ""
+                    local name=addon:NormalizeRecipient(input)
+                    if name and (not name:match("^[^%s,;]+$") or #name>80) then addon:Print("Enter a single character name."); return end
+                    rules[def.key]=name
+                    addon:Print(name and ("Saved rule for "..name) or "Rule cleared.")
+                end})
+                if recipient then
+                    table.insert(rows,{text="Prepare "..def.text:sub(8).." for "..recipient,disabled=not canCompose(),action=function()
+                        local count,message=quick:PrepareRule(def,recipient)
+                        addon:Print("Mail rule: "..count.." queued. "..message)
+                        if count>0 then self.panel:Hide() end
+                    end})
+                end
+            end
+        end
     elseif self.tab == "Inbox" then
+        local inbox=addon.modules.OpenAll
+        if InboxFrame and InboxFrame:IsShown() and inbox and inbox.OverviewLines then
+            for _,line in ipairs(inbox:OverviewLines()) do table.insert(rows,{text=line,disabled=true,action=function() end}) end
+        end
         local settings = addon:GetOpenAllSettings()
         local function update() addon.modules.OpenAll:UpdateButtonState() end
         for _, spec in ipairs(inboxSettings) do toggleRow(rows, settings, spec[1], spec[2], update) end
@@ -218,10 +245,12 @@ end
 function module:Render()
     local frame = self.panel
     local contacts = self.tab == "Contacts"
-    if contacts then frame.search:Show() else frame.search:Hide() end
+    local showSearch=contacts or self.tab=="Rules"
+    if showSearch then frame.search:Show() else frame.search:Hide() end
     local subtitles = {
         Contacts="Search by name, contact type or note. Click to fill the recipient.",
         ["Quick Attach"]="Choose a category, or change which bags Quick Attach scans.",
+        Rules="Type a recipient, then click set/clear beside a category. Blank clears.",
         Inbox="Choose what Open All collects. COD remains disabled by default.",
         Sending="Choose recipient sources, suggestions and automatic subjects.",
     }
@@ -232,7 +261,7 @@ function module:Render()
     for i, row in ipairs(frame.rows) do
         local item = rows[(self.page-1)*PAGE_SIZE+i]
         row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", frame, "TOPLEFT", 19, (contacts and -122 or -101)-(i-1)*27)
+        row:SetPoint("TOPLEFT", frame, "TOPLEFT", 19, (showSearch and -122 or -101)-(i-1)*27)
         if item then
             row:SetText(item.text)
             local busy = self.tab=="Inbox" and addon.modules.OpenAll and addon.modules.OpenAll.isProcessing

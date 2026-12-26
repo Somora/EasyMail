@@ -137,6 +137,7 @@ local function getMailInfo(index)
         money = money or 0,
         codAmount = codAmount or 0,
         daysLeft = daysLeft or 0,
+        expiryKnown = type(daysLeft) == "number",
         hasItem = hasItem,
         attachmentCount = attachments or 0,
         snapshotReadable = readableAttachments and mailType ~= nil,
@@ -615,11 +616,11 @@ function module:UpdateButtonState()
                 buttonText = self:IsOverrideActive() and "Opening All..." or "Opening..."
             end
         end
-        self.button:SetText(self.isProcessing and "Stop" or buttonText)
+        self.button:SetText(self.isProcessing and "Stop" or (self.pausedRun and "Resume" or buttonText))
 
         local hasMail = getInboxCount() > 0
         local hasActionsEnabled = self:GetSettings().takeMoney or self:GetSettings().takeItems
-        self.button:SetEnabled(self.isProcessing or (hasMail and (hasActionsEnabled or self:IsOverrideActive())))
+        self.button:SetEnabled(self.isProcessing or (hasMail and (self.pausedRun or hasActionsEnabled or self:IsOverrideActive())))
     end
 
     if self.openSelectedButton then
@@ -676,12 +677,64 @@ function module:UpdateStatus()
     end
 end
 
+-- Read-only totals include only presently loaded, readable messages.
+function module:GetLoadedOverview()
+    local shown,total = getTotalInboxCount()
+    local out = {shown=shown,total=total,gold=0,attachments=0,expiring=0,unreadable=0}
+    for i=1,shown do
+        local info=getMailInfo(i)
+        if info and info.snapshotReadable and info.expiryKnown then
+            out.gold=out.gold+info.money
+            out.attachments=out.attachments+info.attachmentCount
+            if info.daysLeft <= 2 then out.expiring=out.expiring+1 end
+        else
+            out.unreadable=out.unreadable+1
+        end
+    end
+    return out
+end
+
+function module:OverviewLines()
+    local o=self:GetLoadedOverview()
+    return {
+        "Loaded mail: "..o.shown.."/"..o.total.." ("..o.unreadable.." unreadable)",
+        "Loaded gold: "..formatMoney(o.gold).." | Attachment stacks: "..o.attachments,
+        "Loaded mail expiring in 2 days: "..o.expiring,
+    }
+end
+
+-- Resume only after a pre-action space stop. An unconfirmed server
+-- operation can never create a resumable state.
+local function filterSignature(settings)
+    local keys={"takeMoney","takeItems","allowCOD","skipGM","stopOnBagsFull","leaveFreeSlots"}
+    local parts={}
+    for _,k in ipairs(keys) do parts[#parts+1]=tostring(settings[k]) end
+    for _,k in ipairs({"nonAH","ahSold","ahCancelled","ahExpired","ahOutbid","ahWon","ahOther"}) do
+        parts[#parts+1]=tostring((settings.mailTypes or {})[k])
+    end
+    return table.concat(parts,"|")
+end
+
+function module:ResumeOpenAll()
+    local paused=self.pausedRun
+    if not paused or self.isProcessing or commandPending() then return end
+    if paused.signature~=filterSignature(self:GetSettings()) then
+        self.pausedRun=nil; self:UpdateButtonState()
+        addon:Print("Filters changed; click Open All for a fresh run.")
+        return
+    end
+    if not self:HasEnoughFreeSlots(1) then addon:Print("Free some bag space first."); return end
+    self:StartProcessing({overrideFilters=paused.overrideFilters})
+end
+
 function module:BuildTooltip()
     local settings = self:GetSettings()
     local overrideNote = IsShiftKeyDown() and "Shift held: next click ignores mail type filters." or "Shift-click: ignore mail type filters once."
     local shown, total = getTotalInboxCount()
+    local lines=self:OverviewLines()
     return {
-        "Left click: process inbox",
+        lines[1],lines[2],lines[3],
+        self.pausedRun and "Resume after freeing bag space (Shift-click starts fresh)." or "Left click: process inbox",
         "Mailbox: " .. shown .. "/" .. total .. " | Selected: " .. self:GetSelectedMailCount(),
         "Session gold: " .. formatMoney(self.sessionMoney or 0),
         "Use AH Sold for auction sales only",
@@ -705,6 +758,7 @@ function module:HandleButtonClick(_, mouseButton)
         return
     end
 
+    if self.pausedRun and not IsShiftKeyDown() then self:ResumeOpenAll(); return end
     module:StartProcessing({ overrideFilters = IsShiftKeyDown() })
 end
 
@@ -1323,6 +1377,7 @@ function module:StartProcessing(options)
         addon:Print("Inbox changed; select your mail again.")
         return
     end
+    self.pausedRun=nil
     self.pending, self.refreshStarted, self.lastRefresh, self.commandWait = nil, nil, nil, 0
     self.idleWait,self.idleCandidate=0,nil
     self.runSnapshot = snapshot
@@ -1352,6 +1407,10 @@ function module:StopProcessing(reason)
     processor:Hide()
     self.stopReason = reason
     local finishedRun = self.currentRun
+    if reason=="reserved bag space reached" and not self.pending and finishedRun
+        and not finishedRun.ahSoldOnly and not finishedRun.selectedAction then
+        self.pausedRun={overrideFilters=finishedRun.overrideFilters,signature=filterSignature(self:GetSettings())}
+    else self.pausedRun=nil end
     local summary = self:BuildSummaryMessage()
     self.currentRun = nil
     self.pending, self.runSnapshot, self.refreshStarted, self.lastRefresh = nil, nil, nil, nil
@@ -1869,6 +1928,7 @@ function module:OnInitialize()
                 end
             end
         elseif event == "MAIL_SHOW" then
+            module.pausedRun=nil
             module.sessionMoney = 0
             module:ClearSelection()
             module:RefreshInboxPage(true)
@@ -1879,6 +1939,7 @@ function module:OnInitialize()
             module:UpdateVisibleExpiryIndicators()
             module:UpdateVisibleSelections()
         elseif event == "MAIL_CLOSED" then
+            module.pausedRun=nil
             if module.isProcessing then module:StopProcessing("mailbox closed") end
             module:ClearSelection()
         elseif event == "UI_ERROR_MESSAGE" and module.isProcessing then

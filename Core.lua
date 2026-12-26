@@ -14,6 +14,7 @@ addon.defaults = {
     sendTools = {
         autocomplete = true,
         quickAttachBags = {},
+        mailRules = {},
         showTarget = true,
         showLastMailed = true,
         showAlts = true,

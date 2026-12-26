@@ -4,7 +4,7 @@ EasyMail is a lightweight World of Warcraft mail addon built from scratch. It ta
 
 ## What's new in 1.1
 
-Click **EM** in the Inbox to open settings, or in Send Mail to open the searchable contacts hub. The hub's tabs cover Contacts, Quick Attach, Inbox, and Sending. Right-click the Send Mail EM button for the original menu, including pinned recipient management, recipient notes and presets. Use `/em settings` to open the hub even outside the mailbox.
+Click **EM** in the Inbox to open settings, or in Send Mail to open the searchable contacts hub. The hub's tabs cover Contacts, Quick Attach, Rules, Inbox, and Sending. Right-click the Send Mail EM button for the original menu, including pinned recipient management, recipient notes and presets. Use `/em settings` to open the hub even outside the mailbox.
 
 - Select all loaded messages, Shift-click checkboxes to select a range, or Ctrl-click a checkbox to select mail from the same sender.
 - Open All becomes Stop while working, with a live count and confirmed collected gold. Additional server mail is requested when the loaded set is exhausted; a server timeout or filtered full mailbox stops the run instead of retrying forever.
@@ -16,6 +16,12 @@ Click **EM** in the Inbox to open settings, or in Send Mail to open the searchab
 - Auction expired and outbid filters use client-localized subject templates when available. Mail that cannot be classified falls back to the existing categories.
 
 Existing filters, favorites, notes, Baganator integration and item/coin subjects remain supported. Lua mock validation is not a substitute for in-game layout and API testing.
+
+## New convenience tools
+
+- **Rules:** type a character name in the Rules tab, and click a category's set/clear row (blank clears it). Click Prepare for a configured rule with an empty Send Mail draft to queue matching unlocked stacks from enabled bags. Review the recipient and queue; nothing is sent until the normal Send Queue confirmation. One category and recipient at a time.
+- **Inbox overview:** the Open All tooltip and Inbox hub display readable loaded gold, attachment stacks, and mail expiring within two days. Unreadable records are counted separately; unloaded mail is not included.
+- **Resume Open All:** when the addon stops before starting an attachment action because bag space is insufficient, make room and click Resume. It rescans the inbox with unchanged filters, including the original Shift override. Closing the mailbox discards this state; changed filters or an uncertain server command do not resume. Shift-click starts fresh.
 
 ## Features
 

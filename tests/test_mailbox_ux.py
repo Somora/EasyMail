@@ -57,6 +57,56 @@ class InboxUXTests(unittest.TestCase):
             inbox.CanFitAnyInboxAttachment=function() return true end
         ''')
 
+    def test_loaded_overview_excludes_unreadable_and_counts_expiry(self):
+        self.lua.execute("""
+            add("Alice","A",10,{"item:A"}); add("Bob","B",20)
+            total=5
+            local old=GetInboxHeaderInfo
+            GetInboxHeaderInfo=function(i)
+                local a,b,c,d,e,f,g,h,j,k,l,m,n=old(i)
+                if i==1 then g=1 end
+                return a,b,c,d,e,f,g,h,j,k,l,m,n
+            end
+            local totals=inbox:GetLoadedOverview()
+            assert(totals.shown==2 and totals.total==5 and totals.gold==30 and totals.attachments==1 and totals.expiring==1)
+            mail[2].sender=nil
+            totals=inbox:GetLoadedOverview()
+            assert(totals.gold==10 and totals.unreadable==1)
+        """)
+
+    def test_resume_only_after_preflight_bag_stop_preserves_override(self):
+        self.lua.execute("""
+            add("Alice","A",0,{"item:A"})
+            inbox.CanFitAnyInboxAttachment=function() return false end
+            settings.takeItems=false
+            inbox:StartProcessing({overrideFilters=true})
+            inbox:ProcessNextMail(.35)
+            assert(not inbox.isProcessing and inbox.pausedRun and #calls==0)
+            inbox.HasEnoughFreeSlots=function() return false end
+            inbox:ResumeOpenAll()
+            assert(not inbox.isProcessing and #calls==0)
+            inbox.HasEnoughFreeSlots=function() return true end
+            inbox.CanFitAnyInboxAttachment=function() return true end
+            inbox:HandleButtonClick(nil,"LeftButton")
+            assert(inbox.isProcessing and inbox:IsOverrideActive())
+            inbox:ProcessNextMail(.35)
+            assert(#calls==1 and calls[1][1]=="items")
+            inbox:StopProcessing("bags full")
+            assert(not inbox.pausedRun)
+        """)
+
+    def test_changed_filters_cancel_resume(self):
+        self.lua.execute("""
+            add("Alice","A",0,{"item:A"})
+            inbox.CanFitAnyInboxAttachment=function() return false end
+            inbox:StartProcessing({})
+            inbox:ProcessNextMail(.35)
+            assert(inbox.pausedRun)
+            settings.allowCOD=true
+            inbox:ResumeOpenAll()
+            assert(not inbox.pausedRun and not inbox.isProcessing and #calls==0)
+        """)
+
     def test_select_all_range_sender_and_stale_index(self):
         self.lua.execute('''
             add("Alice","A",10); add("Bob","B",20); add("Alice","C",30); add("Dan","D",40)
@@ -350,6 +400,23 @@ class AddressBookTests(unittest.TestCase):
             ux=EasyMail.modules.UserExperience
         ''')
 
+    def test_rule_settings_and_prepare_callback(self):
+        self.lua.execute("""
+            function EasyMail:Print() end
+            local def={key="herbs",text="Attach Herbs"}
+            EasyMail.modules.QuickAttach={
+                GetDefinitions=function() return {def} end,
+                PrepareRule=function(_,category,name) assert(category==def and name=="Bob-Realm"); prepared=true; return 2,"Review." end,
+            }
+            ux:ShowSettings("Rules")
+            ux.panel.search:SetText("Bob-Realm")
+            ux.panel.rows[1].scripts.OnClick()
+            assert(EasyMail:GetSendToolsSettings().mailRules.herbs=="Bob-Realm")
+            assert(not prepared)
+            ux.panel.rows[2].scripts.OnClick()
+            assert(prepared and not ux.panel:IsShown())
+        """)
+
     def test_address_book_search_deduplicates_and_fills_only_on_choice(self):
         self.lua.execute('''
             ux:ShowSettings("Contacts"); assert(ux.panel:IsShown())
@@ -416,6 +483,23 @@ class QuickAttachTests(unittest.TestCase):
             assert(counts.cloth==1 and not counts.herbs)
             local cloth
             for _,def in ipairs(q:GetDefinitions()) do if def.key=="cloth" then cloth=def end end
+            local function field()
+                return {text="",GetText=function(self) return self.text end}
+            end
+            SendMailNameEditBox=field(); SendMailSubjectEditBox=field(); SendMailBodyEditBox=field()
+            local queued={}
+            EasyMail.modules.MassSend={
+                IsActive=function() return false end, GetQueueCount=function() return #queued end,
+                QueueItem=function(_,bag,slot) table.insert(queued,{bag,slot}); return true end,
+                ShowQueueViewer=function() viewerShown=true end,
+            }
+            EasyMail.modules.SendTools={SetRecipient=function(_,name) SendMailNameEditBox.text=name end}
+            local herb
+            for _,def in ipairs(q:GetDefinitions()) do if def.key=="herbs" then herb=def end end
+            assert(q:PrepareRule(herb,"Alt")==0 and #queued==0)
+            assert(q:PrepareRule(cloth,"Alt")==1 and #queued==1 and queued[1][1]==0)
+            assert(viewerShown and #attachments==0 and SendMailNameEditBox.text=="Alt")
+            assert(q:PrepareRule(cloth,"Other")==0 and SendMailNameEditBox.text=="Alt")
             cursor={link="unrelated"}
             assert(q:AttachByDefinition(cloth)==0 and cursor.link=="unrelated")
             cursor=nil

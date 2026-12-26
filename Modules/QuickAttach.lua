@@ -192,6 +192,51 @@ function module:AttachByDefinition(definition)
     return attached, matched
 end
 
+-- Build a queue for one category only. This never attaches or sends items;
+-- the existing Mass Send confirmation remains the sole send path.
+function module:PrepareRule(definition, recipient)
+    local queue = getMassSendModule()
+    local send = addon.modules.SendTools
+    if not queue or not send or not recipient or not SendMailFrame or not SendMailFrame:IsShown()
+        or not GetItemInfo or queue:IsActive() or queue:GetQueueCount()>0
+        or (CursorHasItem and CursorHasItem()) then return 0,"Open an empty Send Mail draft first." end
+    for _,field in ipairs({"SendMailNameEditBox","SendMailSubjectEditBox","SendMailBodyEditBox"}) do
+        local box=_G[field]
+        if not box or not addon.compat.IsPublicValue(box:GetText()) or (box:GetText() or "")~="" then
+            return 0,"Clear the existing draft first."
+        end
+    end
+    for _,field in ipairs({"SendMailMoneyGold","SendMailMoneySilver","SendMailMoneyCopper"}) do
+        local box=_G[field]
+        if box and (not addon.compat.IsPublicValue(box:GetText()) or (tonumber(box:GetText()) or 0)>0) then
+            return 0,"Clear the outgoing money first."
+        end
+    end
+    if getUsedAttachmentSlots()>0 then return 0,"Clear existing attachments first." end
+    local settings=addon:GetSendToolsSettings()
+    local bags=settings.quickAttachBags or {}
+    local public=addon.compat.IsPublicValue
+    local count=0
+    for bag=BACKPACK_CONTAINER or 0,addon.compat.GetLastBagIndex() do
+        for slot=1,(bags[bag]==false and 0 or getContainerNumSlotsCompat(bag) or 0) do
+            local itemInfo,itemLink=getContainerItemInfoCompat(bag,slot),getContainerItemLinkCompat(bag,slot)
+            if public(itemInfo) and public(itemLink) and itemInfo and itemLink and public(itemInfo.isLocked)
+                and not itemInfo.isLocked and public(itemInfo.stackCount) then
+                local _,_,_,_,_,_,_,maxStack,_,_,_,classID,subclassID=GetItemInfo(itemLink)
+                if public(classID) and public(subclassID) and public(maxStack) and classID~=nil
+                    and definition.match(classID,subclassID,maxStack,itemLink,itemInfo.stackCount or 1)
+                    and queue:QueueItem(bag,slot) then count=count+1 end
+            end
+        end
+    end
+    if count>0 then
+        send:SetRecipient(recipient)
+        queue:ShowQueueViewer()
+        return count,"Review the queue and click Send Queue when ready."
+    end
+    return 0,"No matching readable stacks in the enabled bags."
+end
+
 function module:HandleMailItemClick(button, mouseButton)
     if not SendMailFrame or not SendMailFrame:IsShown() then
         return
