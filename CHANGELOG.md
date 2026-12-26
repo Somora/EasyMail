@@ -1,6 +1,14 @@
 # EasyMail Changelog
 All notable changes to this project will be documented in this file.
 
+## Version 1.2.0
+
+- Add opt-in recipient rules that prepare a reviewable queue without sending mail automatically.
+- Display loaded inbox attachment, gold and expiry summaries; omit unknown data.
+- Resume a bag-capacity-paused Open All operation safely after freeing bag space.
+- Stabilize bulk inbox actions across delayed updates and mailbox refill; never repeat an unconfirmed action.
+- Lua 5.1 mocked regression tests cover the new workflows.
+
 ## Version 1.1.1
 
 - Recover the mailbox immediately after a lost anchor in the OneForAll + ElvUI combination, including during a failed drag. Preserve the last valid position and leave other windows and settings untouched.

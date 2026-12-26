@@ -3,7 +3,7 @@ EasyMail = EasyMail or {}
 local addon = EasyMail
 
 addon.name = "EasyMail"
-addon.version = "1.1.1"
+addon.version = "1.2.0"
 addon.modules = {}
 addon.defaults = {
     debug = false,
