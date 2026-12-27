@@ -2,6 +2,14 @@
 
 EasyMail is a lightweight World of Warcraft mail addon built from scratch. It takes inspiration from Postal-style quality-of-life features, but keeps the codebase smaller, clearer, and easier to maintain.
 
+## What's new in 1.3
+
+- **Search loaded inbox:** Click **EM → Search** or type `/em search`. Enter a literal sender, subject or attachment-name fragment (case-insensitive for ordinary Latin text). Results only include loaded, readable messages; the summary distinguishes loaded, total and unreadable counts. Hover for details and click a result to navigate to its original inbox page and row, never to open or process it. **Select matches** deliberately replaces the current selection with the exact readable result set, but does not open or return mail. If the loaded mailbox changes or contains unreadable rows, refresh or wait for it before selecting. Search never hides/reorders Blizzard rows, downloads unseen mail, or changes Open All/AH Sold filters. Review the normal selected-mail confirmation and controls independently.
+- **Favorite filters:** Set your preferred options in the **Inbox** tab, then choose **Presets** (or `/em presets`), type a name and click **Save / replace**. Up to 12 named combinations independently save the gold, attachment, GM/COD, bag space and mail type options. Loading one restores those filters, clears old selections and resume state, and never starts a run. Presets explicitly label enabled COD or included GM mail; review before starting Open All. Remove presets you no longer want. Existing settings remain active on upgrade.
+- **Confirmed login-session bulk gold:** The Inbox tab's session details, Open All tooltip and `/em session` distinguish confirmed auction proceeds and other incoming gold from wallet-unverified gold. The totals survive closing and reopening a mailbox, reset on login/reload, and only count EasyMail's own completed bulk loot operations (Open All, AH Sold, Open Sel). An expected settled mailbox change plus an exact public wallet increase, net of any observed COD fee, is required. If the wallet value is unavailable, delayed or changed concurrently, the amount is shown separately as unverified, never guessed. Native/manual loot, Quick Loot and Take All in an opened mail are intentionally excluded because their actions are not tracked by the bulk confirmation pipeline.
+
+Changing filters while a batch operation is active is blocked; if settings change from outside the UI, the addon confirms any in-flight action if possible and stops before starting another. No additional Blizzard hooks or protected actions were introduced.
+
 ## What's new in 1.1
 
 Click **EM** in the Inbox to open settings, or in Send Mail to open the searchable contacts hub. The hub's tabs cover Contacts, Quick Attach, Rules, Inbox, and Sending. Right-click the Send Mail EM button for the original menu, including pinned recipient management, recipient notes and presets. Use `/em settings` to open the hub even outside the mailbox.
@@ -78,7 +86,7 @@ Existing filters, favorites, notes, Baganator integration and item/coin subjects
 - Reduced routine chat spam so only important summaries and warnings stay visible during normal use.
 
 ## Version
-- Addon version: `1.2.0`
+- Addon version: `1.3.0`
 - Game version targets: Retail, Classic client families, and Forever live (TBC Anniversary tested; other added clients pending in-game validation).
 - Interface versions: `11509`, `20506`, `30405`, `38000`, `40402`, `50504`, `120107`, `16001`.
 

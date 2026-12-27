@@ -116,6 +116,30 @@ function module:SelectAll()
     self:NotifyChanged()
 end
 
+-- Explicitly select a read-only search result set. Reject any unreadable
+-- or changed snapshot; an implicit filter must never affect native indices.
+function module:ReplaceSelection(indices,snapshot)
+    local openAll=getOpenAllModule()
+    if not openAll or openAll.isProcessing or type(indices)~="table"
+        or type(snapshot)~="table" or #indices==0 then return false end
+    local current=openAll:GetInboxSnapshot()
+    if #current~=#snapshot then return false end
+    for i,key in ipairs(current) do
+        if key=="" or key~=snapshot[i] then return false end
+    end
+    local chosen={}
+    for _,index in ipairs(indices) do
+        if type(index)~="number" or index~=math.floor(index)
+            or index<1 or index>#current then return false end
+        chosen[index]=true
+    end
+    self.selection=chosen
+    self.snapshot=current
+    self.anchor=nil
+    self:NotifyChanged()
+    return true
+end
+
 -- Remap only after OpenAll has confirmed the exact expected mailbox change.
 function module:ReconcileAction(index, removed, finished, snapshot)
     if removed then

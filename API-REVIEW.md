@@ -37,3 +37,29 @@ In Retail, enable Lua errors and test opening/closing mail, target quick fill, s
 - [Generated secret inspection APIs](https://github.com/Gethe/wow-ui-source/blob/live/Interface/AddOns/Blizzard_APIDocumentationGenerated/FrameScriptDocumentation.lua)
 - [Generated container APIs](https://github.com/Gethe/wow-ui-source/blob/live/Interface/AddOns/Blizzard_APIDocumentationGenerated/ContainerDocumentation.lua)
 - [Generated item APIs](https://github.com/Gethe/wow-ui-source/blob/live/Interface/AddOns/Blizzard_APIDocumentationGenerated/ItemDocumentation.lua)
+
+
+## 1.3.0 follow-up — 27 December 2026
+
+Search reuses the already-read mailbox header and attachment APIs (`GetInboxHeaderInfo`,
+`GetInboxItem`, `GetInboxItemLink`, `GetInboxNumItems`). It skips unreadable fingerprints and
+restricted values before comparison. Navigating to a match uses the same native
+`InboxFrame:Update()` / `InboxFrame_Update()` pagination path as the existing
+mailbox recovery; no extra click, show/hide, mail action, or protected hook is
+introduced. Explicit selections require a fully readable, unchanged snapshot.
+Current mail filters remain independent of search and presets cannot apply while
+the server command or a bulk run is pending.
+
+Session gold adds optional `GetMoney()` wallet evidence to the already-existing
+confirmed-mailbox pipeline. Only a public integral wallet amount is compared;
+missing/restricted or nonmatching deltas are not counted as confirmed proceeds.
+The confirmation is intentionally conservative and may undercount if the
+wallet update arrives after mailbox settlement. Manual/native loot actions are
+outside the tracked pipeline.
+
+Offline verification: Lua 5.1 compilation and 76 Python/lupa mocked tests pass
+(`python -m unittest discover -s tests -v`). The added cases cover secret/unreadable
+mail, stale results, selection/navigation, preset snapshot isolation and invalid
+inputs, concurrent filter changes, confirmed versus unverified wallet deltas,
+mailbox reopen, and hub/slash callbacks. Actual screen fit, localization,
+server wallet timing, and native secure execution remain in-game checks.

@@ -106,18 +106,18 @@ function module:EnsurePanel()
     frame.subtitle:SetWidth(416)
     frame.subtitle:SetWordWrap(true)
     frame.tabs = {}
-    for i, tab in ipairs({"Contacts", "Quick Attach", "Rules", "Inbox", "Sending"}) do
-        local name = tab
-        frame.tabs[name] = button(frame, name, 83, 13 + (i-1)*86, -39, function()
-            module:ShowSettings(name)
-        end)
+    local tabX=13
+    for _, tab in ipairs({{"Contacts",62},{"Quick Attach",76},{"Rules",46},{"Inbox",48},{"Search",54},{"Presets",61},{"Sending",61}}) do
+        local name,width=tab[1],tab[2]
+        frame.tabs[name]=button(frame,name,width,tabX,-39,function() module:ShowSettings(name) end)
+        tabX=tabX+width+4
     end
     frame.search = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
     frame.search:SetSize(404, 24)
     frame.search:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -91)
     frame.search:SetAutoFocus(false)
     frame.search:SetScript("OnTextChanged", function()
-        if module.tab == "Contacts" then module.page = 1; module:Render() end
+        if module.tab=="Contacts" or module.tab=="Search" then module.page=1; module:Render() end
     end)
     frame.search:SetScript("OnEscapePressed", function(box) box:ClearFocus() end)
     frame.rows = {}
@@ -125,8 +125,18 @@ function module:EnsurePanel()
         local row = button(frame, "", 416, 19, -122-(i-1)*27, function() end)
         if row.text and type(row.text) ~= "string" and row.text.SetWidth then
             row.text:SetWidth(400)
+            row.text:SetWordWrap(false)
             row.text:SetFontObject(GameFontHighlightSmall)
         end
+        row:HookScript("OnEnter",function(self)
+            if not self.searchTooltip or not GameTooltip then return end
+            GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
+            for _,line in ipairs(self.searchTooltip) do GameTooltip:AddLine(line,1,1,1,true) end
+            GameTooltip:Show()
+        end)
+        row:HookScript("OnLeave",function(self)
+            if self.searchTooltip and GameTooltip then GameTooltip:Hide() end
+        end)
         frame.rows[i] = row
     end
     frame.prev = button(frame, "<", 40, 20, -348, function() module.page = math.max(1, module.page-1); module:Render() end)
@@ -134,6 +144,22 @@ function module:EnsurePanel()
     frame.page = label(frame, "", 120, -353)
     frame.extra = button(frame, "More options", 110, 325, -348, function()
         local tab = module.tab
+        local inbox = addon.modules.OpenAll
+        if inbox and inbox.isProcessing and (tab=="Inbox" or tab=="Search" or tab=="Presets") then return end
+        if tab=="Search" then
+            if inbox and module.searchResults and inbox:SelectSearchMatches(module.searchResults) then
+                addon:Print("Selected "..#module.searchResults.matches.." loaded search matches. Review them before Open Sel or Return Sel.")
+                frame:Hide()
+            else module:Render() end
+            return
+        elseif tab=="Presets" then
+            if inbox then
+                local _,message=inbox:SaveFilterPreset(frame.search:GetText())
+                addon:Print(message)
+                module:Render()
+            end
+            return
+        end
         frame:Hide()
         if tab == "Inbox" then
             local inbox = addon.modules.OpenAll
@@ -157,6 +183,20 @@ local sendSettings = {
     {"showTarget","Current target"}, {"showLastMailed","Last recipient"}, {"autoWireSubject","Automatic gold subject"},
     {"showQuickAttach","Quick Attach menu"}, {"showRecipientNotes","Recipient notes"}, {"showProfessionNotes","Profession notes"},
 }
+local function inboxBusy()
+    local inbox=addon.modules.OpenAll
+    return inbox and inbox.isProcessing
+end
+
+local function isInboxTab(tab)
+    return tab=="Inbox" or tab=="Search" or tab=="Presets"
+end
+
+local function safeLabel(text)
+    -- Mail subjects can contain chat formatting; search displays literal text.
+    return (tostring(text or ""):gsub("|","||"):gsub("[%c]"," "))
+end
+
 local function toggleRow(rows, settings, key, title, update)
     local function checked() return settings[key] ~= false end
     table.insert(rows, { text=(checked() and "[x] " or "[ ] ")..title, action=function()
@@ -216,10 +256,57 @@ function module:Rows()
                 end
             end
         end
+    elseif self.tab == "Search" then
+        local inbox=addon.modules.OpenAll
+        self.searchResults=nil
+        if inbox and InboxFrame and InboxFrame:IsShown() then
+            local search=inbox:FindInboxMail(self.panel.search:GetText())
+            self.searchResults=search
+            table.insert(rows,{text=#search.matches.." matches | "..search.shown.."/"..search.total.." loaded | "..search.unknown.." unreadable",disabled=true,action=function() end})
+            for _,match in ipairs(search.matches) do
+                local entry=match
+                local text="#"..entry.index.." "..safeLabel(entry.sender).." - "..safeLabel(entry.subject)
+                if entry.item then text=text.." ["..safeLabel(entry.item).."]" end
+                local tooltip={"From: "..safeLabel(entry.sender),"Subject: "..safeLabel(entry.subject)}
+                if entry.item then tooltip[#tooltip+1]="Matched item: "..safeLabel(entry.item) end
+                tooltip[#tooltip+1]="Click to navigate to this mailbox page; nothing is opened."
+                table.insert(rows,{text=text,tooltip=tooltip,action=function()
+                    if inbox:GoToSearchResult(search,entry) then
+                        self.panel:Hide()
+                    end
+                end})
+            end
+        else
+            table.insert(rows,{text="Open the mailbox Inbox to search loaded mail.",disabled=true,action=function() end})
+        end
+    elseif self.tab == "Presets" then
+        local inbox=addon.modules.OpenAll
+        if inbox then
+            for _,preset in ipairs(inbox:ListFilterPresets()) do
+                local entry=preset
+                local label=(entry.active and "[Active] " or "Load ")..safeLabel(entry.name)
+                if entry.allowCOD then label=label.." (COD ON)" end
+                if entry.includeGM then label=label.." (GM included)" end
+                table.insert(rows,{text=label,action=function()
+                    local _,message=inbox:LoadFilterPreset(entry.name)
+                    addon:Print(message)
+                end})
+                table.insert(rows,{text="Remove "..safeLabel(entry.name),action=function()
+                    local _,message=inbox:RemoveFilterPreset(entry.name)
+                    addon:Print(message)
+                end})
+            end
+            if #rows==0 then table.insert(rows,{text="No favorites yet. Save your current Inbox filters.",disabled=true,action=function() end}) end
+        end
     elseif self.tab == "Inbox" then
         local inbox=addon.modules.OpenAll
         if InboxFrame and InboxFrame:IsShown() and inbox and inbox.OverviewLines then
             for _,line in ipairs(inbox:OverviewLines()) do table.insert(rows,{text=line,disabled=true,action=function() end}) end
+        end
+        if inbox and inbox.SessionGoldLines then
+            table.insert(rows,{text=inbox:SessionGoldLines()[1].." (details)",action=function()
+                for _,line in ipairs(inbox:SessionGoldLines()) do addon:Print(line) end
+            end})
         end
         local settings = addon:GetOpenAllSettings()
         local function update() addon.modules.OpenAll:UpdateButtonState() end
@@ -245,13 +332,15 @@ end
 function module:Render()
     local frame = self.panel
     local contacts = self.tab == "Contacts"
-    local showSearch=contacts or self.tab=="Rules"
+    local showSearch=contacts or self.tab=="Rules" or self.tab=="Search" or self.tab=="Presets"
     if showSearch then frame.search:Show() else frame.search:Hide() end
     local subtitles = {
         Contacts="Search by name, contact type or note. Click to fill the recipient.",
         ["Quick Attach"]="Choose a category, or change which bags Quick Attach scans.",
         Rules="Type a recipient, then click set/clear beside a category. Blank clears.",
         Inbox="Choose what Open All collects. COD remains disabled by default.",
+        Search="Find loaded mail by sender, subject or attachment. Open All is unchanged.",
+        Presets="Type a name and Save / replace to keep current Inbox filters.",
         Sending="Choose recipient sources, suggestions and automatic subjects.",
     }
     frame.subtitle:SetText(subtitles[self.tab] or "")
@@ -264,22 +353,36 @@ function module:Render()
         row:SetPoint("TOPLEFT", frame, "TOPLEFT", 19, (showSearch and -122 or -101)-(i-1)*27)
         if item then
             row:SetText(item.text)
-            local busy = self.tab=="Inbox" and addon.modules.OpenAll and addon.modules.OpenAll.isProcessing
+            local busy=isInboxTab(self.tab) and inboxBusy()
+            row.searchTooltip=item.tooltip
             row:SetEnabled(not item.disabled and not busy)
             row:SetScript("OnClick", function()
+                if item.disabled or (isInboxTab(module.tab) and inboxBusy()) then return end
                 item.action()
                 if frame:IsShown() then module:Render() end
             end)
             row:Show()
-        else row:Hide() end
+        else row.searchTooltip=nil; row:Hide() end
     end
     frame.prev:SetEnabled(self.page>1)
     frame.next:SetEnabled(self.page<pages)
     frame.page:SetText(self.page.."/"..pages.."  |  "..#rows.." entries")
-    if (self.tab ~= "Inbox" and canCompose()) or (self.tab == "Inbox" and InboxFrame and InboxFrame:IsShown()) then
+    if self.tab=="Search" then
+        local result=self.searchResults
+        frame.extra:SetText("Select matches")
         frame.extra:Show()
-    else frame.extra:Hide() end
-    frame.extra:SetEnabled(not (addon.modules.OpenAll and addon.modules.OpenAll.isProcessing))
+        frame.extra:SetEnabled(not inboxBusy() and result~=nil and result.unknown==0 and #result.matches>0)
+    elseif self.tab=="Presets" then
+        frame.extra:SetText("Save / replace")
+        frame.extra:Show()
+        frame.extra:SetEnabled(not inboxBusy())
+    else
+        frame.extra:SetText("More options")
+        if (self.tab ~= "Inbox" and canCompose()) or (self.tab == "Inbox" and InboxFrame and InboxFrame:IsShown()) then
+            frame.extra:Show()
+        else frame.extra:Hide() end
+        frame.extra:SetEnabled(not inboxBusy())
+    end
 end
 
 function module:ShowSettings(tab)
@@ -358,6 +461,7 @@ function module:OnInitialize()
     local events = CreateFrame("Frame")
     events:RegisterEvent("MAIL_SHOW")
     events:RegisterEvent("MAIL_CLOSED")
+    events:RegisterEvent("MAIL_INBOX_UPDATE")
     events:RegisterEvent("MAIL_SEND_SUCCESS")
     events:RegisterEvent("FRIENDLIST_UPDATE")
     events:RegisterEvent("GUILD_ROSTER_UPDATE")
@@ -365,6 +469,8 @@ function module:OnInitialize()
         if event == "MAIL_SHOW" then
             module.contacts = nil
             module:HookRecipient()
+        elseif event=="MAIL_INBOX_UPDATE" then
+            if module.panel and module.panel:IsShown() and isInboxTab(module.tab) then module:Render() end
         elseif event == "MAIL_CLOSED" then
             module:HideSuggestions()
             if module.panel then module.panel:Hide() end

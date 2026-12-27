@@ -1,6 +1,14 @@
 # EasyMail Changelog
 All notable changes to this project will be documented in this file.
 
+## Version 1.3.0
+
+- Search loaded, readable inbox mail by sender, subject or attachment name; navigate to a matching mailbox page or explicitly select its matching messages without retargeting Open All.
+- Save, restore and remove up to twelve named favorite filter combinations; restoring a preset cancels stale selection/resume state and never starts processing.
+- Track confirmed incoming bulk gold for the entire login across mailbox visits, with auction-sale and other-mail subtotals. Require exact public wallet evidence as well as a settled expected mailbox change; show unverified amounts separately and exclude untracked manual/quick actions.
+- Prevent filter changes during processing and stop before sending a new request if the active settings change externally.
+- Preserve all interface targets, inline Forever/ElvUI layout, OneForAll recovery and existing Mass Send queue protections; add mocked search, preset, wallet and click-through regression coverage.
+
 ## Version 1.2.0
 
 - Add opt-in recipient rules that prepare a reviewable queue without sending mail automatically.

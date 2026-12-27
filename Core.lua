@@ -3,7 +3,7 @@ EasyMail = EasyMail or {}
 local addon = EasyMail
 
 addon.name = "EasyMail"
-addon.version = "1.2.0"
+addon.version = "1.3.0"
 addon.modules = {}
 addon.defaults = {
     debug = false,
@@ -36,6 +36,7 @@ addon.defaults = {
         },
     },
     openAll = {
+        favoritePresets = {},
         takeMoney = true,
         takeItems = true,
         allowCOD = false,
@@ -821,8 +822,23 @@ local function slashCommand(message)
         return
     end
 
+    if command=="search" or command=="presets" then
+        if addon.modules.UserExperience then
+            addon.modules.UserExperience:ShowSettings(command=="search" and "Search" or "Presets")
+        end
+        return
+    end
+
+    if command=="session" then
+        local inbox=addon.modules.OpenAll
+        if inbox and inbox.SessionGoldLines then
+            for _,line in ipairs(inbox:SessionGoldLines()) do addon:Print(line) end
+        end
+        return
+    end
+
     if command == "help" then
-        addon:Print("Commands: /em settings, /em recents, /em export, /em reset settings, /em reset recipients, /em reset all, /em debug")
+        addon:Print("Commands: /em settings, /em search, /em presets, /em session, /em recents, /em export, /em reset settings, /em reset recipients, /em reset all, /em debug")
         return
     end
 
@@ -854,6 +870,9 @@ local function slashCommand(message)
     end
 
     if command == "reset settings" then
+        if addon.modules.OpenAll and addon.modules.OpenAll.isProcessing then
+            addon:Print("Stop the inbox operation before resetting its filters."); return
+        end
         addon:ResetSettings()
         addon:Print("Settings reset. Recipient data was kept.")
         return
@@ -866,6 +885,9 @@ local function slashCommand(message)
     end
 
     if command == "reset all" then
+        if addon.modules.OpenAll and addon.modules.OpenAll.isProcessing then
+            addon:Print("Stop the inbox operation before resetting its filters."); return
+        end
         addon:ResetAllData()
         addon:Print("All EasyMail settings and recipient data reset.")
         return

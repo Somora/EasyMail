@@ -7,6 +7,7 @@ module.isProcessing = false
 module.timer = 0
 module.interval = 0.35
 local ACTION_TIMEOUT = 30
+local MAX_PRESETS = 12
 module.button = nil
 module.openSelectedButton = nil
 module.returnSelectedButton = nil
@@ -238,6 +239,28 @@ local function formatMoney(amount)
     return GetMoneyString(amount or 0, true) or "0"
 end
 
+-- Wallet evidence is additional to the settled mailbox snapshot. An
+-- unavailable, restricted or concurrently changed wallet is never guessed.
+local function readWallet()
+    if type(GetMoney) ~= "function" then return nil end
+    local money = GetMoney()
+    if not addon.compat.IsPublicValue(money) or type(money) ~= "number"
+        or money < 0 or money ~= math.floor(money) then return nil end
+    return money
+end
+
+function module:SessionGoldLines()
+    local types = self.sessionGoldByType or {}
+    local sold = types.ahSold or 0
+    local total = self.sessionMoney or 0
+    return {
+        "Confirmed bulk gold this login: " .. formatMoney(total),
+        "Auction sales: " .. formatMoney(sold) .. " | Other mail: " .. formatMoney(total - sold),
+        "Wallet-unverified bulk gold: " .. formatMoney(self.sessionUnverifiedMoney or 0),
+        "Open All, AH Sold and Open Sel only; manual/quick loot excluded.",
+    }
+end
+
 local function getExpiryBehavior(info)
     if not info then
         return "delete"
@@ -438,6 +461,7 @@ function module:EnsureStats()
         mails = 0,
         items = 0,
         money = 0,
+        confirmedMoney = 0,
         codSpent = 0,
         skippedCOD = 0,
         skippedGM = 0,
@@ -452,6 +476,7 @@ function module:ResetStats()
         mails = 0,
         items = 0,
         money = 0,
+        confirmedMoney = 0,
         codSpent = 0,
         skippedCOD = 0,
         skippedGM = 0,
@@ -668,10 +693,10 @@ function module:UpdateStatus()
     if self.isProcessing then
         local stats = self.stats or {}
         local text = self.refreshStarted and "Waiting for more mail..." or
-            (self:IsSelectedReturnRun() and ((stats.returned or 0).." returned") or ((stats.mails or 0) .. " processed | " .. formatMoney(stats.money or 0)))
+            (self:IsSelectedReturnRun() and ((stats.returned or 0).." returned") or ((stats.mails or 0) .. " processed | " .. formatMoney(stats.confirmedMoney or 0)))
         self.status:SetText(text)
     elseif self.sessionMoney and self.sessionMoney > 0 then
-        self.status:SetText(shown .. "/" .. total .. " mail | " .. formatMoney(self.sessionMoney) .. " collected")
+        self.status:SetText(shown .. "/" .. total .. " mail | " .. formatMoney(self.sessionMoney) .. " confirmed")
     else
         self.status:SetText(shown .. "/" .. total .. " mail | " .. self:GetSelectedMailCount() .. " selected")
     end
@@ -703,17 +728,190 @@ function module:OverviewLines()
     }
 end
 
--- Resume only after a pre-action space stop. An unconfirmed server
--- operation can never create a resumable state.
-local function filterSignature(settings)
-    local keys={"takeMoney","takeItems","allowCOD","skipGM","stopOnBagsFull","leaveFreeSlots"}
-    local parts={}
-    for _,k in ipairs(keys) do parts[#parts+1]=tostring(settings[k]) end
-    for _,k in ipairs({"nonAH","ahSold","ahCancelled","ahExpired","ahOutbid","ahWon","ahOther"}) do
-        parts[#parts+1]=tostring((settings.mailTypes or {})[k])
+-- Search is a read-only index of loaded mail, not an Open All filter.
+-- Do not hide, reorder or retarget native inbox rows.
+local function searchText(value)
+    if not addon.compat.IsPublicValue(value) or type(value) ~= "string" then return nil end
+    return value:match("^%s*(.-)%s*$")
+end
+
+function module:FindInboxMail(query)
+    query = searchText(query) or ""
+    local needle = string.lower(query)
+    local shown,total = getTotalInboxCount()
+    local result = {query=query, shown=shown, total=total, unknown=0, matches={}, snapshot={}}
+    for index=1,shown do
+        local info = getMailInfo(index)
+        local key = info and info.snapshotReadable and fingerprint(index, info) or ""
+        result.snapshot[index] = key
+        local subject = info and searchText(info.subject)
+        local sender = info and searchText(info.sender)
+        local items, matchingItem = {}, nil
+        local readable = key ~= "" and subject ~= nil and sender ~= nil
+        if readable and info.hasItem then
+            for slot=1,ATTACHMENTS_MAX_RECEIVE or 16 do
+                local name = GetInboxItem(index,slot)
+                if not addon.compat.IsPublicValue(name) then readable=false; break end
+                if name ~= nil then
+                    name = searchText(name)
+                    if not name or name == "" then readable=false; break end
+                    items[#items+1] = name
+                    if needle ~= "" and string.lower(name):find(needle,1,true) then matchingItem=matchingItem or name end
+                end
+            end
+            if #items ~= info.attachmentCount then readable=false end
+        end
+        if not readable then
+            result.unknown=result.unknown+1
+        elseif needle ~= "" and (string.lower(sender):find(needle,1,true)
+            or string.lower(subject):find(needle,1,true) or matchingItem) then
+            result.matches[#result.matches+1]={index=index,sender=sender,subject=subject,item=matchingItem,key=key}
+        end
     end
+    return result
+end
+
+function module:GoToSearchResult(result, match)
+    if self.isProcessing or commandPending() or not InboxFrame or not InboxFrame:IsShown() then return false end
+    if not result or not match or not snapshotsEqual(result.snapshot,self:GetInboxSnapshot())
+        or result.snapshot[match.index] ~= match.key then
+        addon:Print("Inbox changed; search again.")
+        return false
+    end
+    -- Navigate only. Never open/loot/return a message from search results.
+    local page = math.floor((match.index - 1) / (INBOXITEMS_TO_DISPLAY or 7)) + 1
+    if page ~= (InboxFrame.pageNum or 1) then
+        if not InboxFrame.Update and not InboxFrame_Update then return false end
+        InboxFrame.pageNum = page
+        if InboxFrame.Update then InboxFrame:Update() else InboxFrame_Update() end
+    end
+    self:UpdateVisibleSelections()
+    self:UpdateVisibleExpiryIndicators()
+    addon:Print("Search match: page "..page..", row "..((match.index-1)%(INBOXITEMS_TO_DISPLAY or 7)+1)..".")
+    return true
+end
+
+function module:SelectSearchMatches(result)
+    if self.isProcessing or commandPending() or not InboxFrame or not InboxFrame:IsShown() then return false end
+    if not result or #result.matches == 0 then return false end
+    local snapshot=self:GetInboxSnapshot()
+    if result.unknown>0 or not snapshotReady(snapshot) or not snapshotsEqual(result.snapshot,snapshot) then
+        addon:Print("Inbox changed or is still loading; search again before selecting.")
+        return false
+    end
+    local selection=getSelectionModule()
+    if not selection then return false end
+    local indices={}
+    for _,match in ipairs(result.matches) do indices[#indices+1]=match.index end
+    return selection:ReplaceSelection(indices,snapshot)
+end
+
+-- Favorites store independent copies of only the relevant filter values.
+local filterKeys={"takeMoney","takeItems","allowCOD","skipGM","stopOnBagsFull"}
+local mailTypeKeys={"nonAH","ahSold","ahCancelled","ahExpired","ahOutbid","ahWon","ahOther"}
+
+local function filterSignature(settings)
+    local parts={}
+    for _,k in ipairs(filterKeys) do parts[#parts+1]=tostring(settings[k]) end
+    parts[#parts+1]=tostring(settings.leaveFreeSlots)
+    for _,k in ipairs(mailTypeKeys) do parts[#parts+1]=tostring((settings.mailTypes or {})[k]) end
     return table.concat(parts,"|")
 end
+
+local function safePresetName(name)
+    name=searchText(name)
+    if not name or name=="" or #name>48 or name:find("[%c|]") then return nil end
+    return name
+end
+
+local function copyFilterPreset(settings)
+    if type(settings)~="table" or type(settings.mailTypes)~="table" then return nil end
+    local out={mailTypes={}}
+    for _,k in ipairs(filterKeys) do
+        if type(settings[k])~="boolean" then return nil end
+        out[k]=settings[k]
+    end
+    local slots=settings.leaveFreeSlots
+    if type(slots)~="number" or slots<0 or slots>40 or slots~=math.floor(slots) then return nil end
+    out.leaveFreeSlots=slots
+    for _,k in ipairs(mailTypeKeys) do
+        if type(settings.mailTypes[k])~="boolean" then return nil end
+        out.mailTypes[k]=settings.mailTypes[k]
+    end
+    return out
+end
+
+function module:ListFilterPresets()
+    local settings=self:GetSettings()
+    local presets=type(settings.favoritePresets)=="table" and settings.favoritePresets or {}
+    local result={}
+    for name,preset in pairs(presets) do
+        if safePresetName(name)==name and type(name)=="string" then
+            local copy=copyFilterPreset(preset)
+            if copy then
+                result[#result+1]={name=name,active=filterSignature(settings)==filterSignature(copy),
+                    allowCOD=copy.allowCOD,includeGM=not copy.skipGM}
+            end
+        end
+    end
+    table.sort(result,function(a,b) return string.lower(a.name)<string.lower(b.name) end)
+    return result
+end
+
+local function findPresetName(module,name)
+    name=safePresetName(name)
+    if not name then return nil end
+    for _,preset in ipairs(module:ListFilterPresets()) do
+        if string.lower(preset.name)==string.lower(name) then return preset.name end
+    end
+    return name
+end
+
+function module:SaveFilterPreset(name)
+    if self.isProcessing or commandPending() then return false,"Wait for the current mail action." end
+    name=findPresetName(self,name)
+    if not name then return false,"Enter a preset name (1-48 bytes, no control codes)." end
+    local settings=self:GetSettings()
+    local copy=copyFilterPreset(settings)
+    if not copy then return false,"Current filters are invalid." end
+    settings.favoritePresets=type(settings.favoritePresets)=="table" and settings.favoritePresets or {}
+    if not settings.favoritePresets[name] and #self:ListFilterPresets()>=MAX_PRESETS then
+        return false,"Remove a preset first (maximum "..MAX_PRESETS..")."
+    end
+    settings.favoritePresets[name]=copy
+    return true,"Saved current filters as "..name.."."
+end
+
+function module:LoadFilterPreset(name)
+    if self.isProcessing or commandPending() then return false,"Wait for the current mail action." end
+    name=findPresetName(self,name)
+    local settings=self:GetSettings()
+    local preset=name and type(settings.favoritePresets)=="table" and copyFilterPreset(settings.favoritePresets[name])
+    if not preset then return false,"Preset missing or invalid." end
+    for _,k in ipairs(filterKeys) do settings[k]=preset[k] end
+    settings.leaveFreeSlots=preset.leaveFreeSlots
+    settings.mailTypes=preset.mailTypes
+    -- Loading a preset is never a processing action and cancels any old resume
+    -- or selection, even if the labels happen to match.
+    self.pausedRun=nil
+    self:ClearSelection()
+    self:UpdateButtonState()
+    return true,"Loaded filters: "..name..". Review them before starting Open All."
+end
+
+function module:RemoveFilterPreset(name)
+    if self.isProcessing or commandPending() then return false,"Wait for the current mail action." end
+    name=findPresetName(self,name)
+    local settings=self:GetSettings()
+    if not name or type(settings.favoritePresets)~="table" or not settings.favoritePresets[name] then
+        return false,"Preset not found."
+    end
+    settings.favoritePresets[name]=nil
+    return true,"Removed preset "..name.."."
+end
+
+-- Resume only after a pre-action space stop. An unconfirmed server
+-- operation can never create a resumable state.
 
 function module:ResumeOpenAll()
     local paused=self.pausedRun
@@ -736,7 +934,7 @@ function module:BuildTooltip()
         lines[1],lines[2],lines[3],
         self.pausedRun and "Resume after freeing bag space (Shift-click starts fresh)." or "Left click: process inbox",
         "Mailbox: " .. shown .. "/" .. total .. " | Selected: " .. self:GetSelectedMailCount(),
-        "Session gold: " .. formatMoney(self.sessionMoney or 0),
+        self:SessionGoldLines()[1], self:SessionGoldLines()[3],
         "Use AH Sold for auction sales only",
         "Use the small EM button for filters",
         overrideNote,
@@ -838,7 +1036,7 @@ function module:HandleInboxRowClick(button)
 
     if info.money and info.money > 0 then
         TakeInboxMoney(index)
-        addon:Debug("Quick loot: received " .. formatMoney(info.money) .. ".")
+        addon:Debug("Quick loot: requested " .. formatMoney(info.money) .. ".")
         return
     end
 
@@ -1095,7 +1293,7 @@ function module:BeginAction(index, info, action)
         return false
     end
     local _,total=getTotalInboxCount()
-    self.pending = { index=index, info=info, action=action, snapshot=snapshot, total=total, elapsed=0 }
+    self.pending = { index=index, info=info, action=action, snapshot=snapshot, total=total, elapsed=0, walletBefore=readWallet() }
     if action == "money" then TakeInboxMoney(index)
     elseif action == "items" then AutoLootMailItem(index)
     else ReturnInboxItem(index) end
@@ -1174,10 +1372,20 @@ function module:ResolvePending(elapsed)
     else
         local gold = math.max(0, old.money - (info and info.money or 0))
         local items = math.max(0, old.attachmentCount - (info and info.attachmentCount or 0))
+        local codSpent = old.codAmount > 0 and items > 0 and old.codAmount or 0
+        local walletAfter=readWallet()
+        if gold > 0 and pending.walletBefore ~= nil and walletAfter ~= nil
+            and walletAfter-pending.walletBefore == gold-codSpent and gold>codSpent then
+            self.stats.confirmedMoney=(self.stats.confirmedMoney or 0)+gold
+            self.sessionMoney=(self.sessionMoney or 0)+gold
+            self.sessionGoldByType=self.sessionGoldByType or {}
+            self.sessionGoldByType[old.mailType]=(self.sessionGoldByType[old.mailType] or 0)+gold
+        elseif gold>0 then
+            self.sessionUnverifiedMoney=(self.sessionUnverifiedMoney or 0)+gold
+        end
         self.stats.money = self.stats.money + gold
-        self.sessionMoney = (self.sessionMoney or 0) + gold
         self.stats.items = self.stats.items + items
-        if old.codAmount > 0 and items > 0 then self.stats.codSpent = self.stats.codSpent + old.codAmount end
+        self.stats.codSpent = self.stats.codSpent + codSpent
         -- Count completed messages once, including mail that still contains text.
         if not info or not self:IsMailProcessable(info) then
             self.stats.mails = self.stats.mails + 1
@@ -1224,6 +1432,10 @@ function module:ProcessNextMail(elapsed)
         return
     end
     self.commandWait = 0
+    if self.currentRun and self.currentRun.filterSignature ~= filterSignature(self:GetSettings()) then
+        self:StopProcessing("filters changed; start a fresh run")
+        return
+    end
     local snapshot = self:GetInboxSnapshot()
     local selected = self:IsSelectedOpenRun() or self:IsSelectedReturnRun()
     if not snapshotReady(snapshot) then
@@ -1319,8 +1531,10 @@ function module:BuildSummaryMessage()
         self.stats.mails .. " mail" .. (self.stats.mails == 1 and "" or "s"),
     }
 
-    if self.stats.money > 0 then
-        table.insert(parts, formatMoney(self.stats.money))
+    local confirmed=self.stats.confirmedMoney or 0
+    if confirmed>0 then table.insert(parts,formatMoney(confirmed).." confirmed") end
+    if self.stats.money>confirmed then
+        table.insert(parts,formatMoney(self.stats.money-confirmed).." wallet-unverified")
     end
     if self.stats.items > 0 then
         table.insert(parts, self.stats.items .. " item" .. (self.stats.items == 1 and "" or "s"))
@@ -1385,6 +1599,7 @@ function module:StartProcessing(options)
         overrideFilters = overrideFilters,
         ahSoldOnly = ahSoldOnly,
         selectedAction = selectedAction,
+        filterSignature = filterSignature(self:GetSettings()),
     }
 
     self:ResetStats()
@@ -1432,12 +1647,14 @@ function module:ToggleSetting(key)
 end
 
 function module:ToggleMailType(key)
+    if self.isProcessing then return end
     local settings = self:GetSettings()
     settings.mailTypes[key] = not settings.mailTypes[key]
     self:UpdateButtonState()
 end
 
 function module:AdjustReservedSlots(delta)
+    if self.isProcessing then return end
     local settings = self:GetSettings()
     settings.leaveFreeSlots = math.max(0, math.min(40, (settings.leaveFreeSlots or 0) + delta))
     self:UpdateButtonState()
@@ -1929,7 +2146,6 @@ function module:OnInitialize()
             end
         elseif event == "MAIL_SHOW" then
             module.pausedRun=nil
-            module.sessionMoney = 0
             module:ClearSelection()
             module:RefreshInboxPage(true)
             module:EnsureUi()
