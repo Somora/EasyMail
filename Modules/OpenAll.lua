@@ -1911,51 +1911,41 @@ function module:EnsureOpenMailTools()
     self.takeAllButton = button
 end
 
--- Forever and ElvUI use the original bottom edge for native page
--- navigation. Keep both bulk actions in the existing header, and center the
--- two selection actions in the footer between Prev and Next. All controls
--- stay children of InboxFrame: no extra frame, tab or native visibility hooks.
+-- All supported mailbox layouts use the native footer for page navigation.
+-- Keep bulk actions in the header and selection actions between page controls.
+-- The old fixed 102px offset crosses mail rows on unskinned Retail clients.
+-- All controls remain children of InboxFrame; never move the native panel.
 function module:LayoutButtons()
-    if not self.button then return end
+    if not self.button or not InboxFrame then return end
 
-    local inline = MailFrame and (isForeverClient() or addon:GetElvUISkins()) and true or false
-    self.inlineLayout = inline
+    local frame = MailFrame or InboxFrame
+    self.inlineLayout = true
     for _, button in ipairs({ self.button, self.ahSoldButton, self.openSelectedButton,
         self.returnSelectedButton, self.menuButton, self.selectAllButton }) do
         button:ClearAllPoints()
     end
-    if inline then
-        self.menuButton:SetPoint("TOPRIGHT", MailFrame, "TOPRIGHT", -16, -38)
-        self.selectAllButton:SetPoint("RIGHT", self.menuButton, "LEFT", -5, 0)
-        self.ahSoldButton:SetWidth(64)
-        self.ahSoldButton:SetPoint("RIGHT", self.selectAllButton, "LEFT", -4, 0)
-        self.button:SetWidth(70)
-        self.button:SetPoint("RIGHT", self.ahSoldButton, "LEFT", -4, 0)
-        -- The two selection buttons occupy only the central 154px.
-        self.openSelectedButton:SetPoint("RIGHT", MailFrame, "BOTTOM", -4, 27)
-        self.returnSelectedButton:SetPoint("LEFT", MailFrame, "BOTTOM", 4, 27)
-        if self.status then
-            self.status:ClearAllPoints()
-            self.status:SetWidth(84)
-            self.status:SetJustifyH("RIGHT")
-            self.status:SetWordWrap(false)
-            self.status:SetPoint("TOPRIGHT", MailFrame, "TOPRIGHT", -32, -8)
-        end
-    else
-        self.button:SetWidth(74)
-        self.ahSoldButton:SetWidth(68)
-        self.button:SetPoint("BOTTOM", InboxFrame, "BOTTOM", -145, 102)
-        self.ahSoldButton:SetPoint("LEFT", self.button, "RIGHT", 8, 0)
-        self.openSelectedButton:SetPoint("LEFT", self.ahSoldButton, "RIGHT", 8, 0)
-        self.returnSelectedButton:SetPoint("LEFT", self.openSelectedButton, "RIGHT", 8, 0)
-        self.menuButton:SetPoint("TOPRIGHT", InboxFrame, "TOPRIGHT", -68, -30)
-        self.selectAllButton:SetPoint("RIGHT", self.menuButton, "LEFT", -5, 0)
-        if self.status then
-            self.status:ClearAllPoints()
-            self.status:SetWidth(0)
-            self.status:SetJustifyH("CENTER")
-            self.status:SetPoint("BOTTOM", self.button, "TOP", 119, 2)
-        end
+    -- EllesmereUI's Mail skin starts its row border higher than Blizzard's.
+    -- Move only our header group, and only while that skin is enabled.
+    local isLoaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
+    local euiMailSkin = isLoaded and isLoaded("EllesmereUIBlizzardSkin")
+        and type(EllesmereUIDB) == "table" and EllesmereUIDB.reskinMail ~= false
+        and not addon:GetElvUISkins()
+    local headerY = euiMailSkin and -26 or -38
+    self.menuButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, headerY)
+    self.selectAllButton:SetPoint("RIGHT", self.menuButton, "LEFT", -5, 0)
+    self.ahSoldButton:SetWidth(64)
+    self.ahSoldButton:SetPoint("RIGHT", self.selectAllButton, "LEFT", -4, 0)
+    self.button:SetWidth(70)
+    self.button:SetPoint("RIGHT", self.ahSoldButton, "LEFT", -4, 0)
+    -- Occupy only the central 154px, at the same height as native navigation.
+    self.openSelectedButton:SetPoint("RIGHT", frame, "BOTTOM", -4, 27)
+    self.returnSelectedButton:SetPoint("LEFT", frame, "BOTTOM", 4, 27)
+    if self.status then
+        self.status:ClearAllPoints()
+        self.status:SetWidth(84)
+        self.status:SetJustifyH("RIGHT")
+        self.status:SetWordWrap(false)
+        self.status:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -32, -8)
     end
 end
 
@@ -1969,11 +1959,11 @@ function module:EnsureUi()
 
     local buttonAnchor = InboxFrame
 
-    local button = addon:CreateButton(buttonAnchor, self.defaultButtonText, 74, 22, "BOTTOM", buttonAnchor, "BOTTOM", -145, 102)
+    local button = addon:CreateButton(buttonAnchor, self.defaultButtonText, 70, 22, "TOP", buttonAnchor, "TOP", 0, -38)
     button:ClearAllPoints()
-    button:SetPoint("BOTTOM", buttonAnchor, "BOTTOM", -145, 102)
+    button:SetPoint("TOP", buttonAnchor, "TOP", 0, -38)
 
-    local ahSoldButton = addon:CreateButton(buttonAnchor, "AH Sold", 68, 22, "BOTTOM", buttonAnchor, "BOTTOM", -40, 102)
+    local ahSoldButton = addon:CreateButton(buttonAnchor, "AH Sold", 64, 22, "TOP", buttonAnchor, "TOP", 0, -38)
     ahSoldButton:ClearAllPoints()
     ahSoldButton:SetPoint("LEFT", button, "RIGHT", 8, 0)
     ahSoldButton:SetScript("OnClick", function()
@@ -1989,9 +1979,9 @@ function module:EnsureUi()
         GameTooltip:Hide()
     end)
 
-    local openSelectedButton = addon:CreateButton(buttonAnchor, "Open Sel", 68, 22, "BOTTOM", buttonAnchor, "BOTTOM", 40, 102)
+    local openSelectedButton = addon:CreateButton(buttonAnchor, "Open Sel", 68, 22, "RIGHT", buttonAnchor, "BOTTOM", -4, 27)
     openSelectedButton:ClearAllPoints()
-    openSelectedButton:SetPoint("LEFT", ahSoldButton, "RIGHT", 8, 0)
+    openSelectedButton:SetPoint("RIGHT", buttonAnchor, "BOTTOM", -4, 27)
     openSelectedButton:SetScript("OnClick", function()
         module:HandleOpenSelectedClick()
     end)
@@ -2005,9 +1995,9 @@ function module:EnsureUi()
         GameTooltip:Hide()
     end)
 
-    local returnSelectedButton = addon:CreateButton(buttonAnchor, "Return Sel", 78, 22, "BOTTOM", buttonAnchor, "BOTTOM", 120, 102)
+    local returnSelectedButton = addon:CreateButton(buttonAnchor, "Return Sel", 78, 22, "LEFT", buttonAnchor, "BOTTOM", 4, 27)
     returnSelectedButton:ClearAllPoints()
-    returnSelectedButton:SetPoint("LEFT", openSelectedButton, "RIGHT", 8, 0)
+    returnSelectedButton:SetPoint("LEFT", buttonAnchor, "BOTTOM", 4, 27)
     returnSelectedButton:SetScript("OnClick", function()
         module:HandleReturnSelectedClick()
     end)

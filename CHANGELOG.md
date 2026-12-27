@@ -1,6 +1,12 @@
 # EasyMail Changelog
 All notable changes to this project will be documented in this file.
 
+## Version 1.3.1
+
+- Fix action buttons overlapping inbox mail rows on unskinned Retail and Classic clients by using the integrated header/footer layout on all supported clients. Keep the native mailbox, page controls and OneForAll recovery untouched.
+- Raise the header actions slightly when the EllesmereUI Mail skin is active, without moving other UI layouts or footer controls.
+- Add regression coverage for all supported client interface versions, standard Retail row geometry and reopening the inbox.
+
 ## Version 1.3.0
 
 - Search loaded, readable inbox mail by sender, subject or attachment name; navigate to a matching mailbox page or explicitly select its matching messages without retargeting Open All.

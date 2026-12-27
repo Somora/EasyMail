@@ -126,13 +126,71 @@ class MailboxLayoutTests(unittest.TestCase):
             assert(MailFrame:IsShown() and InboxFrame:IsShown())
         ''')
 
-    def test_classic_default_does_not_change_old_action_layout(self):
+    def test_unskinned_retail_and_classic_never_use_old_middle_of_inbox_offset(self):
+        for version in (11509, 20506, 30405, 38000, 40402, 50504, 120107):
+            with self.subTest(version=version):
+                self.lua.execute(f"client={version}; elv=false")
+                self.lua.execute('''
+                    inbox:EnsureUi()
+                    inbox:LayoutButtons()
+                    assert(inbox.footer==nil and inbox.inlineLayout)
+                    assert(inbox.button.parent==InboxFrame)
+                    assert(inbox.button.anchor[2]==inbox.ahSoldButton)
+                    assert(inbox.ahSoldButton.anchor[2]==inbox.selectAllButton)
+                    assert(inbox.menuButton.anchor[2]==MailFrame and inbox.menuButton.anchor[5]==-38)
+                    assert(inbox.openSelectedButton.anchor[2]==MailFrame and inbox.openSelectedButton.anchor[5]==27)
+                    assert(inbox.returnSelectedButton.anchor[2]==MailFrame and inbox.returnSelectedButton.anchor[5]==27)
+                    assert(inbox.status.anchor[2]==MailFrame and inbox.status.anchor[3]=="TOPRIGHT")
+                    assert(InboxFrame.PrevPageButton.anchor==priorPrev and InboxFrame.NextPageButton.anchor==priorNext)
+                ''')
+
+    def test_ellesmere_mail_skin_only_raises_header(self):
         self.lua.execute('''
-            client=11509
+            client=120107; elv=false
+            local loaded=false
+            C_AddOns={IsAddOnLoaded=function(name)
+                return loaded and name=="EllesmereUIBlizzardSkin"
+            end}
+            EllesmereUIDB={reskinMail=true}
             inbox:EnsureUi()
-            assert(inbox.footer==nil and not inbox.inlineLayout and inbox.button.parent==InboxFrame)
-            assert(inbox.button.anchor[2]==InboxFrame and inbox.button.anchor[4]==-145 and inbox.button.anchor[5]==102)
-            assert(inbox.status.anchor[2]==inbox.button)
+            assert(inbox.menuButton.anchor[5]==-38)
+            loaded=true; inbox:LayoutButtons()
+            assert(inbox.menuButton.anchor[5]==-26)
+            assert(inbox.selectAllButton.anchor[2]==inbox.menuButton)
+            assert(inbox.ahSoldButton.anchor[2]==inbox.selectAllButton)
+            assert(inbox.button.anchor[2]==inbox.ahSoldButton)
+            assert(inbox.openSelectedButton.anchor[5]==27 and inbox.returnSelectedButton.anchor[5]==27)
+            assert(inbox.status.anchor[5]==-8)
+            InboxFrame:Hide(); InboxFrame:Show()
+            assert(inbox.menuButton.anchor[5]==-26)
+            EllesmereUIDB.reskinMail=false; inbox:LayoutButtons()
+            assert(inbox.menuButton.anchor[5]==-38)
+            EllesmereUIDB.reskinMail=true; elv=true; inbox:LayoutButtons()
+            assert(inbox.menuButton.anchor[5]==-38)
+            elv=false; loaded=false; inbox:LayoutButtons()
+            assert(inbox.menuButton.anchor[5]==-38)
+        ''')
+
+    def test_retail_mail_rows_and_navigation_do_not_overlap_actions(self):
+        # Model the standard Retail mailbox: 338px wide, 424px tall,
+        # its seven rows start below the header and end above the footer.
+        self.lua.execute('''
+            client=120107; elv=false
+            inbox:EnsureUi()
+            local w,h=338,424
+            local rowTop,rowBottom=h-70,42
+            local menuRight=w+inbox.menuButton.anchor[4]
+            local headerLeft=menuRight-inbox.menuButton.width-5-inbox.selectAllButton.width-4-inbox.ahSoldButton.width-4-inbox.button.width
+            local headerBottom=h+inbox.menuButton.anchor[5]-22
+            assert(headerLeft>=65 and headerBottom>rowTop)
+            local openLeft=w/2-4-inbox.openSelectedButton.width
+            local returnRight=w/2+4+inbox.returnSelectedButton.width
+            local footerTop=inbox.returnSelectedButton.anchor[5]+11
+            assert(openLeft>=86 and returnRight<=w-86)
+            assert(footerTop<rowBottom)
+            -- Reopening the inbox must not restore the old legacy anchors.
+            InboxFrame:Hide(); InboxFrame:Show()
+            assert(inbox.button.anchor[2]==inbox.ahSoldButton and inbox.inlineLayout)
         ''')
 
 
