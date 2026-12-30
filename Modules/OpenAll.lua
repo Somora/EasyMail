@@ -1297,12 +1297,12 @@ function module:BeginAction(index, info, action)
     if action == "money" then TakeInboxMoney(index)
     elseif action == "items" then AutoLootMailItem(index)
     else ReturnInboxItem(index) end
+    return true
 end
 
 function module:TakeFromMail(index, info)
     if self:GetEffectiveTakeMoney() and info.money > 0 then
-        self:BeginAction(index, info, "money")
-        return true
+        return self:BeginAction(index, info, "money")
     end
     if self:GetEffectiveTakeItems() and info.hasItem then
         local canFit = self:CanFitAnyInboxAttachment(index, info)
@@ -1311,8 +1311,7 @@ function module:TakeFromMail(index, info)
             self:StopProcessing("reserved bag space reached")
             return false
         end
-        self:BeginAction(index, info, "items")
-        return true
+        return self:BeginAction(index, info, "items")
     end
     return false
 end
@@ -1475,10 +1474,27 @@ function module:ProcessNextMail(elapsed)
     self.refreshStarted, self.lastRefresh = nil, nil
     self.runSnapshot = snapshot
     if self:IsSelectedReturnRun() then
-        self:BeginAction(index, info, "return")
+        if not self:BeginAction(index, info, "return") then
+            self:StopProcessing("inbox changed while preparing the action; start again")
+        end
     elseif not self:TakeFromMail(index, info) and self.isProcessing then
-        self:StopProcessing("nothing matched the current filters")
+        self:StopProcessing("inbox changed while preparing the action; start again")
     end
+end
+
+function module:RunProcessingStep(elapsed)
+    local ok, err = pcall(self.ProcessNextMail, self, elapsed)
+    if ok then return end
+    -- Release processing state even if the UI refresh itself raises an error.
+    -- Never repeat an action whose result is unknown.
+    local stopped = pcall(self.StopProcessing, self, "processing error; no action repeated")
+    if not stopped then
+        self.isProcessing = false
+        self.pending, self.currentRun = nil, nil
+        processor:Hide()
+        addon:Print("Open All stopped after an error; no action repeated.")
+    end
+    if geterrorhandler then geterrorhandler()(err) else addon:Print(tostring(err)) end
 end
 
 function module:BuildTypeSummaryParts()
@@ -2114,7 +2130,7 @@ function module:OnInitialize()
 
         local elapsed = module.timer
         module.timer = 0
-        module:ProcessNextMail(elapsed)
+        module:RunProcessingStep(elapsed)
     end)
 
     processor:RegisterEvent("MAIL_INBOX_UPDATE")

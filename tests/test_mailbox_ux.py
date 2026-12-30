@@ -57,6 +57,34 @@ class InboxUXTests(unittest.TestCase):
             inbox.CanFitAnyInboxAttachment=function() return true end
         ''')
 
+    def test_preparation_race_stops_without_repeating_or_issuing_an_action(self):
+        self.lua.execute('''
+            add("Alice","A",10)
+            inbox:StartProcessing({})
+            local read = inbox.GetInboxSnapshot
+            local reads = 0
+            inbox.GetInboxSnapshot = function(self)
+                reads = reads + 1
+                if reads == 2 then return {""} end
+                return read(self)
+            end
+            inbox:ProcessNextMail(.35)
+            assert(not inbox.isProcessing and #calls == 0 and not inbox.pending)
+            assert(inbox.stopReason:find("preparing", 1, true))
+        ''')
+
+    def test_processing_exception_releases_stop_state_and_reports_original_error(self):
+        self.lua.execute('''
+            add("Alice","A",10)
+            inbox:StartProcessing({})
+            TakeInboxMoney = function() error("simulated API failure") end
+            local reported
+            geterrorhandler = function() return function(err) reported=err end end
+            inbox:RunProcessingStep(.35)
+            assert(not inbox.isProcessing and not inbox.pending and not inbox.currentRun)
+            assert(reported:find("simulated API failure", 1, true))
+        ''')
+
     def test_loaded_overview_excludes_unreadable_and_counts_expiry(self):
         self.lua.execute("""
             add("Alice","A",10,{"item:A"}); add("Bob","B",20)

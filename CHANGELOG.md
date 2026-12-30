@@ -1,6 +1,13 @@
 # EasyMail Changelog
 All notable changes to this project will be documented in this file.
 
+## Version 1.3.2
+
+- Stop safely when inbox data changes during action preparation instead of looping without issuing a command.
+- Clear bulk-processing state if a Lua error interrupts a processing step, and report the error without repeating an unconfirmed action.
+- Confirmed the fix in Forever through user testing.
+- Align the in-game version and README with the addon manifest.
+
 ## Version 1.3.1
 
 - Fix action buttons overlapping inbox mail rows on unskinned Retail and Classic clients by using the integrated header/footer layout on all supported clients. Keep the native mailbox, page controls and OneForAll recovery untouched.
